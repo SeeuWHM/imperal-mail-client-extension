@@ -1,6 +1,6 @@
 {
   "manifest_schema_version": 3,
-  "sdk_version": "6.19.7",
+  "sdk_version": "6.22.0",
   "app_id": "mail",
   "version": "6.7.0",
   "name": "Mail Client",
@@ -12080,23 +12080,23 @@
   ],
   "panels": [
     {
-      "panel_id": "secrets",
-      "slot": "overlay",
-      "title": "Secrets",
-      "tree": {},
-      "icon": "Key",
-      "refresh": "manual",
-      "center_overlay": false,
-      "stale_while_revalidate": true,
-      "cache_ttl": 60
-    },
-    {
       "panel_id": "inbox",
       "slot": "left",
       "title": "Mail",
       "tree": {},
       "icon": "Mail",
       "refresh": "on_event:archived,deleted,bulk_archived,bulk_deleted,marked_read,marked_unread,sent,mail.action,account.switched,account.connected,account.disconnected,prefs.updated,folder.created,folder.updated,folder.deleted",
+      "center_overlay": false,
+      "stale_while_revalidate": true,
+      "cache_ttl": 60
+    },
+    {
+      "panel_id": "secrets",
+      "slot": "overlay",
+      "title": "Secrets",
+      "tree": {},
+      "icon": "Key",
+      "refresh": "manual",
       "center_overlay": false,
       "stale_while_revalidate": true,
       "cache_ttl": 60

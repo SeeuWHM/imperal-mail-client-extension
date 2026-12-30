@@ -169,19 +169,10 @@ async def test_thread_error_surfaces_as_alert_not_swallowed(monkeypatch):
     assert "not found" in rendered
 
 
-# ── HTML body rendering: sandbox=False (not the iframe default) ─────────────
+# ── HTML body rendering: sandbox=True (mandatory in imperal-sdk >= 6.22.0) ──
 #
-# sandbox=True puts the body in an <iframe sandbox="allow-popups"> with NO
-# allow-same-origin -- the parent can never read iframe.contentDocument, so
-# the height-fitting ResizeObserver silently fails and the box is stuck at
-# a ~300px floor no matter what max_height is set to (raising max_height
-# alone, tried previously, could not fix this -- the observer never fires).
-# The same sandboxed theme also forces table{display:block} on every table,
-# which shreds table-based HTML email (WHMCS invoices/notices are almost
-# always table-laid-out) into a stack of tiny scroll boxes.
-# sandbox=False renders through sanitized dangerouslySetInnerHTML in the
-# page's own `prose` typography instead -- real auto height, and prose's
-# table rule is table-layout:auto, not display:block.
+# SDK 6.22.0 enforces P2-3 XSS guard: ui.Html(sandbox=False) raises ValueError.
+# All email HTML and plain-text blocks must render inside sandbox=True iframes.
 
 def _find_html_nodes(n):
     found = []
@@ -194,7 +185,7 @@ def _find_html_nodes(n):
 
 
 @pytest.mark.asyncio
-async def test_html_body_never_sandboxed_for_html_type(monkeypatch):
+async def test_html_body_sandboxed_for_html_type(monkeypatch):
     acc = {"email": "<EMAIL>", "provider": "oauth"}
     provider = FakeProvider(_base_email_result(
         body="<table><tr><td>Invoice</td></tr></table>", body_type="html",
@@ -206,11 +197,11 @@ async def test_html_body_never_sandboxed_for_html_type(monkeypatch):
     html_nodes = _find_html_nodes(node)
     assert html_nodes, "expected at least one Html node in the tree"
     for html_node in html_nodes:
-        assert html_node.props.get("sandbox") is False
+        assert html_node.props.get("sandbox") is True
 
 
 @pytest.mark.asyncio
-async def test_html_body_never_sandboxed_for_plain_text(monkeypatch):
+async def test_html_body_sandboxed_for_plain_text(monkeypatch):
     acc = {"email": "<EMAIL>", "provider": "oauth"}
     provider = FakeProvider(_base_email_result(body="plain text body", body_type="text"))
     monkeypatch.setattr(pv, "_get_acc", AsyncMock(return_value=(acc, provider)))
@@ -220,7 +211,7 @@ async def test_html_body_never_sandboxed_for_plain_text(monkeypatch):
     html_nodes = _find_html_nodes(node)
     assert html_nodes, "expected at least one Html node in the tree"
     for html_node in html_nodes:
-        assert html_node.props.get("sandbox") is False
+        assert html_node.props.get("sandbox") is True
 
 
 @pytest.mark.asyncio
@@ -300,16 +291,9 @@ async def test_html_body_keeps_light_theme_for_own_design(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_html_body_gets_explicit_white_backdrop_for_whmcs_style_mail(monkeypatch):
-    """The REAL WHMCS bug: sandbox=False's non-iframe path renders through
-    `<div class="prose prose-sm max-w-none">` with NO background of its own
-    (only the iframe/sandbox=True variant has bg-white) -- theme="light"
-    alone only picks the text-color side of the prose classes. A WHMCS order
-    notification (and most corporate HTML mail) sets its OWN dark inline text
-    color while relying on landing on a plain white inbox background; it
-    never paints a background because no honest mail client needs it to.
-    Without an explicit backdrop, that dark-on-assumed-white text sits
-    directly on our dark app background = unreadable in dark mode. The fix
-    wraps the body in an explicit white/dark-text backdrop div.
+    """Ensure HTML email body wraps content in an explicit white/dark-text
+    backdrop div so corporate mail (e.g. WHMCS order notices) that sets dark
+    inline text without painting a background stays readable regardless of theme.
     """
     acc = {"email": "<EMAIL>", "provider": "oauth"}
     whmcs_body = (

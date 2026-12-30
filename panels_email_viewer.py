@@ -244,72 +244,26 @@ async def build_email_viewer(
             "at the end may be missing.",
             type="warn",
         ))
-    # sandbox=False (not the SDK's iframe default): with sandbox=True the
-    # renderer puts the body in an <iframe sandbox="allow-popups"> that has
-    # NO allow-same-origin token, so the parent can never read
-    # iframe.contentDocument — the height-fitting ResizeObserver silently
-    # fails and the box is stuck at its 300px floor no matter what
-    # max_height is set to (that's the "still a tiny window" bug: raising
-    # max_height alone can't fix it, the observer never fires). The same
-    # sandboxed iframe theme also force-applies table{display:block} to
-    # EVERY <table>, which shreds table-based layouts (WHMCS invoices/
-    # notifications are almost always table-laid-out HTML email) into a
-    # stack of tiny independently-scrolling boxes.
-    # sandbox=False renders through DOMPurify-sanitized dangerouslySetInnerHTML
-    # inside the page's own Tailwind `prose` typography instead of an iframe:
-    # real auto height, and prose's table rule is `table-layout:auto` (not
-    # display:block), so table-based email HTML lays out the way it was
-    # designed to. Already the proven pattern for trusted HTML in this same
-    # codebase (gemini, tasks, spotify all use ui.Html(sandbox=False)).
+    # sandbox=True is mandatory in imperal-sdk >= 6.22.0 (P2-3 XSS guard;
+    # sandbox=False raises ValueError). The iframe isolates untrusted email HTML
+    # while theme="light" gives HTML emails a white paper backdrop.
     if body:
         if body_type == "html":
-            # theme="light": HTML mail almost always ships its own design
-            # (background/colours baked into the markup, WHMCS invoices
-            # included) — force a white "paper" background so that design
-            # renders as the sender intended, same as a real mail client.
-            #
-            # BUT theme="light" alone is NOT enough when sandbox=False: DHtml's
-            # non-iframe path renders straight into
-            # `<div class="prose prose-sm max-w-none">` with NO background —
-            # the "paper" white only exists in the iframe/sandbox=True variant
-            # (which we can't use, see the table-layout comment above). Real
-            # mail (WHMCS invoices/order notices are the classic case) sets
-            # its OWN dark text colour inline while assuming it will land on
-            # a plain white inbox background — it never paints its own
-            # background because no honest mail client needs it to. Without
-            # an explicit backdrop here, that dark-on-assumed-white text sits
-            # directly on our dark app background = unreadable in dark mode.
-            # Wrapping in one inline-styled div gives every HTML email a
-            # guaranteed white backdrop + dark fallback text colour; an email
-            # that DOES paint its own background/colours on inner elements
-            # still wins there via normal CSS cascade — this is a fallback,
-            # not an override.
+            # Keep an explicit white backdrop + dark fallback text color inside
+            # the HTML wrapper so corporate emails that set dark inline text
+            # without painting a background remain readable regardless of theme.
             safe_html_body = (
                 '<div style="background:#ffffff;color:#1a1a1a;'
                 'padding:0.75rem;border-radius:0.5rem">' + body + "</div>"
             )
-            msg_children.append(ui.Html(content=safe_html_body, sandbox=False, theme="light"))
+            msg_children.append(ui.Html(content=safe_html_body, sandbox=True, theme="light"))
         else:
             # Plain-text mail has NO design of its own — it must follow the
             # app's own theme instead of being forced to dark-on-white.
             # Deliberately omitting theme= here (SDK default is theme="dark",
-            # which DHtml renders as `prose-invert text-body` — and .text-body
-            # is the one prose class wired to --imp-color-text, the CSS var
-            # the panel already flips between light/dark.
-            #
-            # REAL FIX: this used to wrap the text in <pre>. Tailwind
-            # Typography (the `prose` classes DHtml renders through) has a
-            # dedicated rule for `pre` — `.prose :where(pre){color:var(
-            # --tw-prose-pre-code);background:var(--tw-prose-pre-bg)}` — it
-            # treats <pre> as a CODE BLOCK and force-sets its own color/bg,
-            # which wins over the inherited .text-body color no matter what
-            # theme= is passed. That's the actual root cause of "still dark
-            # text in dark mode": omitting theme= was correct but powerless
-            # against this more specific rule. Using <div> instead of <pre>
-            # (same white-space:pre-wrap for line-break preservation) avoids
-            # that code-block styling entirely, so the plain inherited
-            # .text-body color (the theme-reactive one) is what actually
-            # renders.
+            # which follows the app's dark/light theme via --imp-color-text).
+            # Using <div> instead of <pre> avoids Tailwind prose code-block
+            # styling overriding inherited text color.
             safe_text = html_escape(body)
             msg_children.append(ui.Html(
                 content=(
@@ -317,7 +271,7 @@ async def build_email_viewer(
                     f'font-family:-apple-system,BlinkMacSystemFont,sans-serif;'
                     f'font-size:14px;line-height:1.65;margin:0">{safe_text}</div>'
                 ),
-                sandbox=False,
+                sandbox=True,
             ))
     else:
         msg_children.append(ui.Empty(message="No content", icon="FileText"))
