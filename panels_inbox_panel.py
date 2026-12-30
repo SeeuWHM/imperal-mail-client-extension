@@ -137,7 +137,7 @@ async def inbox_panel(
         on_click=ui.Call("__panel__inbox", folder=folder),
     )
     header = ui.Stack([
-        ui.Text(active_email[:32], variant="caption", truncate=True),
+        ui.Text(active_email[:32], variant="caption"),
         refresh_btn,
     ], direction="h", gap=1, align="center", justify="between")
 
