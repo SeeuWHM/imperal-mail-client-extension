@@ -45,9 +45,11 @@ class MailPrefsResult(sdl.Entity):
 
 
 class MailFoldersResult(sdl.Entity):
-    """All available mail folders + visibility — returned by list_mail_folders()."""
+    """All available mail folders + visibility + live counts — returned by list_mail_folders()."""
 
     kind: str = "mail_folders"
+    provider: str | None = sdl_field(role="mail.provider")
+    folders: list[dict] | None = sdl_field(role="mail.folders")
     all_folders: list[str] | None = sdl_field(role="mail.all_folders")
     visible_folders: list[str] | None = sdl_field(role="mail.visible_folders")
     hidden_folders: list[str] | None = sdl_field(role="mail.hidden_folders")

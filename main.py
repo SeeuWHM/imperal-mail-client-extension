@@ -33,6 +33,7 @@ _MODULES = (
     "mail_providers.microsoft", "mail_providers.microsoft_write",
     "mail_providers.imap", "mail_providers.imap_connection", "mail_providers.imap_bulk",
     "mail_providers.imap_read", "mail_providers.imap_read_message", "mail_providers.imap_write",
+    "mail_providers.imap_folders",
     "handlers_ui",
     "handlers_connect",
     "handlers_inbox_impl", "handlers_inbox",

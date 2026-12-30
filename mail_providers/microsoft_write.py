@@ -7,7 +7,7 @@ from imperal_sdk import Context
 
 from .helpers import (
     MS_GRAPH_BASE,
-    _graph_post, _graph_patch,
+    _graph_get, _graph_post, _graph_patch, _graph_delete,
     _refresh_token_if_needed,
     _remove_from_cache, _update_read_in_cache,
 )
@@ -23,6 +23,24 @@ _MS_DEST_MAP: dict = {
     "inbox": "inbox", "spam": "junkemail", "junk": "junkemail",
     "trash": "deleteditems", "deleted": "deleteditems",
     "archive": "archive", "sent": "sentitems", "drafts": "drafts", "draft": "drafts",
+}
+
+_MS_SYSTEM_NAMES = frozenset({
+    "inbox", "sent items", "sentitems", "drafts",
+    "deleted items", "deleteditems", "junk email", "junkemail",
+    "archive", "outbox", "conversation history",
+})
+
+_MS_DISPLAY_TO_KEY = {
+    "inbox": "INBOX",
+    "sent items": "sent",
+    "sentitems": "sent",
+    "drafts": "drafts",
+    "deleted items": "trash",
+    "deleteditems": "trash",
+    "junk email": "spam",
+    "junkemail": "spam",
+    "archive": "archive",
 }
 
 
@@ -113,23 +131,154 @@ class MicrosoftWriteMixin:
             return self.ok(**{"starred" if starred else "unstarred": True, "message_id": message_id})
         return self.err(f"Star failed {resp.status_code}")
 
+    async def _list_raw_folders(self, ctx: Context, acc: dict) -> list[dict]:
+        """Fetch raw mailFolder objects from Microsoft Graph."""
+        resp = await _graph_get(
+            ctx,
+            "/me/mailFolders",
+            acc,
+            params={
+                "$select": "id,displayName,totalItemCount,unreadItemCount,parentFolderId",
+                "$top": "100",
+            },
+        )
+        if resp.status_code != 200:
+            return []
+        return resp.json().get("value", []) or []
+
     async def _find_folder_id(self, ctx: Context, acc: dict, name: str) -> str | None:
         """Look up a mail folder ID by display name."""
         try:
-            acc = await _refresh_token_if_needed(ctx, acc)
-            resp = await ctx.http.get(
-                f"{MS_GRAPH_BASE}/me/mailFolders",
-                headers={"Authorization": f"Bearer {acc['access_token']}"},
-                params={"$select": "id,displayName", "$top": "100"},
-            )
-            raise_if_auth_expired(resp, acc=acc, provider="microsoft")
-            if resp.status_code == 200:
-                for folder in resp.json().get("value", []):
-                    if folder.get("displayName", "").lower() == name.lower():
-                        return folder.get("id")
+            for folder in await self._list_raw_folders(ctx, acc):
+                if folder.get("displayName", "").lower() == name.lower():
+                    return folder.get("id")
+        except MailAuthExpiredError:
+            raise
         except Exception:
             pass
         return None
+
+    async def list_folders(self, ctx: Context, acc: dict) -> list[dict]:
+        """List all Outlook mail folders with total/unread counts."""
+        raw = await self._list_raw_folders(ctx, acc)
+        folders: list[dict] = []
+        for f in raw:
+            fid = f.get("id", "")
+            name = f.get("displayName", fid)
+            lname = name.lower()
+            is_sys = lname in _MS_SYSTEM_NAMES
+            folders.append({
+                "id": fid,
+                "name": name,
+                "key": _MS_DISPLAY_TO_KEY.get(lname, name),
+                "type": "system" if is_sys else "user",
+                "total": int(f.get("totalItemCount", 0) or 0),
+                "unread": int(f.get("unreadItemCount", 0) or 0),
+                "parent_id": f.get("parentFolderId", "") or "",
+            })
+        return folders
+
+    async def create_folder(self, ctx: Context, acc: dict, folder_name: str) -> dict:
+        """Create a real Outlook mailFolder."""
+        name = (folder_name or "").strip()
+        if not name:
+            return self.err("Folder name cannot be empty.")
+        try:
+            resp = await _graph_post(ctx, "/me/mailFolders", acc, json={"displayName": name})
+            if resp.status_code in (200, 201):
+                d = resp.json()
+                return self.ok(created=True, folder_id=d.get("id", ""), folder_name=d.get("displayName", name))
+            if resp.status_code == 409:
+                return self.err(f"Outlook folder '{name}' already exists.")
+            return self.err(f"Create folder failed {resp.status_code}: {resp.text[:200]}")
+        except MailAuthExpiredError:
+            raise
+        except Exception as e:
+            return self.err(f"Outlook create_folder failed: {e}")
+
+    async def rename_folder(self, ctx: Context, acc: dict, old_name: str, new_name: str) -> dict:
+        """Rename a user Outlook mailFolder (system folders are protected)."""
+        old_n = (old_name or "").strip()
+        new_n = (new_name or "").strip()
+        if not old_n or not new_n:
+            return self.err("Old and new folder names are required.")
+        if old_n.lower() in _MS_SYSTEM_NAMES:
+            return self.err(f"Cannot rename system folder '{old_n}'.")
+        try:
+            fid = await self._find_folder_id(ctx, acc, old_n)
+            if not fid:
+                return self.err(f"Outlook folder '{old_n}' not found.")
+            resp = await _graph_patch(ctx, f"/me/mailFolders/{fid}", acc, json={"displayName": new_n})
+            if resp.status_code in (200, 201):
+                d = resp.json()
+                return self.ok(renamed=True, folder_id=d.get("id", fid), old_name=old_n, folder_name=d.get("displayName", new_n))
+            return self.err(f"Rename folder failed {resp.status_code}: {resp.text[:200]}")
+        except MailAuthExpiredError:
+            raise
+        except Exception as e:
+            return self.err(f"Outlook rename_folder failed: {e}")
+
+    async def delete_folder(self, ctx: Context, acc: dict, folder_name: str) -> dict:
+        """Delete a user Outlook mailFolder (system folders are protected)."""
+        name = (folder_name or "").strip()
+        if not name:
+            return self.err("Folder name cannot be empty.")
+        if name.lower() in _MS_SYSTEM_NAMES:
+            return self.err(f"Cannot delete system folder '{name}'.")
+        try:
+            fid = await self._find_folder_id(ctx, acc, name)
+            if not fid:
+                return self.err(f"Outlook folder '{name}' not found.")
+            resp = await _graph_delete(ctx, f"/me/mailFolders/{fid}", acc)
+            if resp.status_code in (200, 204, 404):
+                return self.ok(deleted=True, folder_name=name)
+            return self.err(f"Delete folder failed {resp.status_code}: {resp.text[:200]}")
+        except MailAuthExpiredError:
+            raise
+        except Exception as e:
+            return self.err(f"Outlook delete_folder failed: {e}")
+
+    async def apply_label(self, ctx: Context, acc: dict, message_ids: list[str],
+                          label_name: str) -> dict:
+        """Apply an Outlook category (multi-label equivalent) to messages."""
+        if not message_ids:
+            return self.err("No message IDs provided.")
+        ok = 0
+        for mid in message_ids:
+            try:
+                cur = await _graph_get(ctx, f"/me/messages/{mid}", acc, params={"$select": "categories"})
+                cats = list(cur.json().get("categories", []) or []) if cur.status_code == 200 else []
+                if label_name not in cats:
+                    cats.append(label_name)
+                r = await _graph_patch(ctx, f"/me/messages/{mid}", acc, json={"categories": cats})
+                if r.status_code in (200, 204):
+                    ok += 1
+            except MailAuthExpiredError:
+                raise
+            except Exception:
+                continue
+        return self.ok(succeeded=ok, total=len(message_ids), category=label_name)
+
+    async def remove_label(self, ctx: Context, acc: dict, message_ids: list[str],
+                           label_name: str) -> dict:
+        """Remove an Outlook category from messages."""
+        if not message_ids:
+            return self.err("No message IDs provided.")
+        ok = 0
+        for mid in message_ids:
+            try:
+                cur = await _graph_get(ctx, f"/me/messages/{mid}", acc, params={"$select": "categories"})
+                if cur.status_code != 200:
+                    continue
+                cats = [c for c in (cur.json().get("categories", []) or []) if c != label_name]
+                r = await _graph_patch(ctx, f"/me/messages/{mid}", acc, json={"categories": cats})
+                if r.status_code in (200, 204):
+                    ok += 1
+            except MailAuthExpiredError:
+                raise
+            except Exception:
+                continue
+        return self.ok(succeeded=ok, total=len(message_ids), category=label_name)
 
     async def move(self, ctx: Context, acc: dict, message_id: str,
                    from_folder: str = "INBOX", to_folder: str = "INBOX") -> dict:

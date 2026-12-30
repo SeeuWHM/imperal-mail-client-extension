@@ -1,7 +1,9 @@
-"""Mail Client · Smart Filters bar — left inbox panel, below folder tabs.
+"""Mail Client · Smart Filters bar — compact left-panel dropdown Menu.
 
-Clicking a filter loads filtered emails from ALL accounts directly in the left panel.
-No delete buttons here — filter management is in the RIGHT panel Filters tab.
+Clicking a filter loads filtered emails directly in the left panel.
+No bulky Form/Apply button and no management buttons here — management lives
+in agent tools (create_filter / update_filter / delete_filter) and overview
+lives in the right panel Filters tab.
 """
 from __future__ import annotations
 
@@ -14,54 +16,73 @@ log = logging.getLogger("mail")
 
 
 async def build_filters_bar(ctx, active_filter_id: str = "") -> ui.UINode | None:
-    """Build the Smart Filters dropdown for the current active account."""
+    """Build a compact Smart Filters dropdown Menu for the active account."""
     try:
         acc = await _active_account(ctx, "")
         active_email = acc.get("email", "") if acc else ""
-        page = await ctx.store.query(FILTERS_COLLECTION,
-                                     where={"owner_id": ctx.user.imperal_id}, limit=20)
-        page_data = [f for f in page.data
-                     if not f.data.get("account_email") or
-                     f.data.get("account_email") == active_email]
+        page = await ctx.store.query(
+            FILTERS_COLLECTION,
+            where={"owner_id": ctx.user.imperal_id},
+            limit=20,
+        )
+        page_data = [
+            f for f in page.data
+            if not f.data.get("account_email")
+            or f.data.get("account_email") == active_email
+        ]
         if not page_data:
             return None
 
-        options = [{"value": f.id, "label": f.data.get("name", "filter")}
-                   for f in page_data]
+        active_name = ""
+        menu_items: list[dict] = []
+        for f in page_data:
+            name = f.data.get("name", "filter")
+            is_active = f.id == active_filter_id
+            if is_active:
+                active_name = name
+            menu_items.append({
+                "label": name,
+                "icon": "Check" if is_active else "Filter",
+                "on_click": ui.Call(
+                    "__panel__inbox",
+                    filter_id=f.id,
+                    search_query="",
+                    page_cursor="",
+                    prev_cursor="",
+                    page_num=1,
+                ),
+            })
 
-        row = [
-            ui.Form(
-                children=[
-                    ui.Select(
-                        options=options,
-                        value=active_filter_id or "",
-                        param_name="filter_id",
-                        placeholder="◉ Smart filters…",
-                    ),
-                ],
-                action="__panel__inbox",
-                submit_label="Apply",
-                defaults={
-                    "search_query": "",
-                    "page_cursor": "",
-                    "prev_cursor": "",
-                    "page_num": 1,
-                },
+        trigger_label = active_name[:18] if active_name else f"Filters ({len(page_data)})"
+        row: list[ui.UINode] = [
+            ui.Menu(
+                items=menu_items,
+                trigger=ui.Button(
+                    trigger_label,
+                    icon="Filter",
+                    variant="primary" if active_filter_id else "outline",
+                    size="sm",
+                ),
             ),
         ]
 
         if active_filter_id:
             row.append(ui.Button(
-                "Clear", icon="X", variant="ghost", size="sm",
-                on_click=ui.Call("__panel__inbox",
-                                 filter_id="", search_query="",
-                                 page_cursor="", prev_cursor="", page_num=1),
+                "",
+                icon="X",
+                variant="ghost",
+                size="sm",
+                on_click=ui.Call(
+                    "__panel__inbox",
+                    filter_id="",
+                    search_query="",
+                    page_cursor="",
+                    prev_cursor="",
+                    page_num=1,
+                ),
             ))
 
-        return ui.Stack([
-            ui.Divider(),
-            ui.Stack(row, direction="h", gap=1, align="center"),
-        ], gap=1)
+        return ui.Stack(row, direction="h", gap=1, align="center")
 
     except Exception as e:
         log.debug(f"filters_bar: {e}")

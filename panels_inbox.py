@@ -24,7 +24,7 @@ FOLDERS = [
 ]
 
 # Providers that use "All Mail" instead of "Archive"
-_ALLMAIL_PROVIDERS = ("oauth", "yahoo")
+_ALLMAIL_PROVIDERS = ("oauth", "google", "yahoo")
 
 # Map user-facing names (from set_folder_prefs) to canonical folder keys
 FOLDER_KEY_MAP = {
@@ -111,18 +111,34 @@ async def _switch_active_account(ctx, target_email: str) -> None:
         log.warning("switch_active_account to %s failed: %s", target_email, e)
 
 
+# Lucide icon per built-in folder key (kept minimal and recognizable)
+_FOLDER_ICONS = {
+    "INBOX": "Inbox",
+    "sent": "Send",
+    "drafts": "FileEdit",
+    "spam": "ShieldAlert",
+    "trash": "Trash2",
+    "starred": "Star",
+    "archive": "Archive",
+    "all_mail": "Mail",
+}
+
+
 def _build_folder_tabs(folder: str, active_email: str,
                        folder_unread: dict | None = None,
                        visible_folders: list | None = None,
                        provider_type: str = "",
                        custom_folders: list | None = None) -> ui.UINode:
-    """Folder tab buttons. Provider-aware: Gmail/Yahoo → All Mail; IMAP/Outlook → Archive."""
+    """Compact single-row folder dropdown Menu.
+
+    Replaces the old wrapping wall of folder buttons so the left inbox panel
+    stays minimalist and info-first. Provider-aware: Gmail/Yahoo → All Mail;
+    IMAP/Outlook → Archive.
+    """
     counts = folder_unread or {}
     is_allmail_provider = provider_type in _ALLMAIL_PROVIDERS
 
-    # Build provider-specific base folder list:
-    # Gmail/Yahoo: show "All Mail", hide "Archive"
-    # IMAP/Outlook/unknown: show "Archive", hide "All Mail"
+    # Provider-specific base folder list
     base = [
         f for f in FOLDERS
         if not (f["key"] == "archive" and is_allmail_provider)
@@ -134,30 +150,63 @@ def _build_folder_tabs(folder: str, active_email: str,
         canonical = {FOLDER_KEY_MAP.get(v, v) for v in visible_folders}
         active_folders = [f for f in base if f["key"] in canonical]
     else:
-        active_folders = base
+        active_folders = list(base)
 
-    # Append custom folders (labels created via create_mail_folder)
+    # Append custom folders only when allowed by user visibility preferences
+    custom_entries: list[dict] = []
     if custom_folders:
         existing_keys = {f["key"] for f in active_folders}
+        visible_set = {FOLDER_KEY_MAP.get(v, v) for v in visible_folders} if visible_folders else None
         for cf in custom_folders:
-            if cf and cf not in existing_keys:
-                active_folders.append({"key": cf, "label": cf})
-    buttons = []
-    for f in active_folders:
-        key   = f["key"]
+            if not cf or cf in existing_keys:
+                continue
+            if visible_set is not None and cf not in visible_set and cf.lower() not in visible_set:
+                continue
+            custom_entries.append({"key": cf, "label": cf})
+
+    all_entries = active_folders + custom_entries
+
+    def _menu_item(f: dict) -> dict:
+        key = f["key"]
         label = f["label"]
-        n     = counts.get(key, 0)
-        label_str = f"{label} ({n})" if n > 0 else label
-        buttons.append(ui.Button(
-            label_str,
-            variant="primary" if key == folder else "ghost",
+        n = int(counts.get(key, 0) or 0)
+        item_label = f"{label} ({n})" if n > 0 else label
+        icon = "Check" if key == folder else _FOLDER_ICONS.get(key, "Folder")
+        return {
+            "label": item_label,
+            "icon": icon,
+            "on_click": ui.Call(
+                "__panel__inbox",
+                folder=key,
+                filter_id="",
+                page_cursor="",
+                prev_cursor="",
+                page_num=1,
+                folder_stats_unread=0,
+            ),
+        }
+
+    menu_items: list[dict] = [_menu_item(f) for f in active_folders]
+    if custom_entries:
+        menu_items.append({"separator": True, "label": ""})
+        menu_items.extend(_menu_item(f) for f in custom_entries)
+
+    # Determine active folder label + unread count for the compact trigger button
+    active_meta = next((f for f in all_entries if f["key"] == folder), None)
+    active_label = active_meta["label"] if active_meta else folder
+    active_n = int(counts.get(folder, 0) or 0)
+    trigger_label = f"{active_label} ({active_n})" if active_n > 0 else active_label
+
+    menu = ui.Menu(
+        items=menu_items,
+        trigger=ui.Button(
+            trigger_label,
+            icon=_FOLDER_ICONS.get(folder, "Folder"),
+            variant="outline",
             size="sm",
-            on_click=ui.Call("__panel__inbox", folder=key,
-                              filter_id="",
-                              page_cursor="", prev_cursor="", page_num=1,
-                              folder_stats_unread=0),
-        ))
-    return ui.Stack(buttons, direction="h", wrap=True, gap=1)
+        ),
+    )
+    return ui.Stack([menu], direction="h", gap=1, align="center")
 
 
 def _build_email_list(

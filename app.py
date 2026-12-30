@@ -5,7 +5,6 @@ import logging
 
 from imperal_sdk import Extension
 from imperal_sdk.chat import ChatExtension
-from imperal_sdk.secrets.spec import SecretSpec
 
 log = logging.getLogger("mail")
 
@@ -13,7 +12,7 @@ log = logging.getLogger("mail")
 
 ext = Extension(
     "mail",
-    version="6.6.6",
+    version="6.7.0",
     display_name="Mail Client",
     description=(
         "Multi-provider email client — Google, Microsoft, Yahoo, IMAP. "
@@ -69,8 +68,6 @@ ext.oauth("yahoo",
           scopes=["openid", "mail-r", "mail-w"])
 
 # ── App-scope secrets (scope="app"): shared credentials, set once by owner ───
-# Extension.secret() in SDK 5.8.1 doesn't expose scope/env_fallback yet —
-# register SecretSpec directly (manifest.py reads ext._secrets, this is stable).
 
 _APP_SECRETS = [
     ("google_client_id",        "Shared Google OAuth Client ID (developer-owned; one OAuth app for all users)",  "IMPERAL_APPSECRET_MAIL_GOOGLE_CLIENT_ID"),
@@ -81,9 +78,13 @@ _APP_SECRETS = [
     ("yahoo_client_secret",     "Shared Yahoo OAuth Client Secret — from Yahoo Developer Console",               "IMPERAL_APPSECRET_MAIL_YAHOO_CLIENT_SECRET"),
 ]
 for _name, _desc, _fb in _APP_SECRETS:
-    ext._secrets[_name] = SecretSpec(
-        name=_name, description=_desc, scope="app", env_fallback=_fb, required=True,
-    )
+    ext.secret(
+        name=_name,
+        description=_desc,
+        required=True,
+        scope="app",
+        env_fallback=_fb,
+    )(lambda: None)
 
 # ── Per-user secret — written by extension after OAuth authorize ──────────────
 

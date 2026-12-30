@@ -50,7 +50,14 @@ def build_mail_prefs(visible_folders: list[str], hidden_folders: list[str]) -> M
     )
 
 
-def build_mail_folders(all_keys: list[str], visible: list[str], hidden: list[str]) -> MailFoldersResult:
+def build_mail_folders(
+    all_keys: list[str],
+    visible: list[str],
+    hidden: list[str],
+    *,
+    provider: str = "",
+    folders: list[dict] | None = None,
+) -> MailFoldersResult:
     """Build MailFoldersResult SDL entity for list_mail_folders()."""
     shown = [k for k in all_keys if k not in hidden]
     summary_title = f"Visible: {', '.join(shown) or 'all'}"
@@ -58,6 +65,8 @@ def build_mail_folders(all_keys: list[str], visible: list[str], hidden: list[str
         id="mail_folders",
         title=summary_title,
         kind="mail_folders",
+        provider=provider or None,
+        folders=folders or None,
         all_folders=all_keys or None,
         visible_folders=shown or None,
         hidden_folders=hidden or None,

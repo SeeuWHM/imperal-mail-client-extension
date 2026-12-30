@@ -39,6 +39,16 @@ async def _api_post(ctx: Context, path: str, acc: dict, **kwargs):
     return raise_if_auth_expired(resp, acc=acc, provider="google")
 
 
+async def _api_patch(ctx: Context, path: str, acc: dict, **kwargs):
+    acc = await _refresh_token_if_needed(ctx, acc)
+    resp = await ctx.http.patch(
+        f"{GMAIL_API}/{path}",
+        headers={"Authorization": f"Bearer {acc['access_token']}"},
+        **kwargs,
+    )
+    return raise_if_auth_expired(resp, acc=acc, provider="google")
+
+
 async def _api_delete(ctx: Context, path: str, acc: dict, **kwargs):
     acc = await _refresh_token_if_needed(ctx, acc)
     resp = await ctx.http.delete(
@@ -72,6 +82,16 @@ async def _graph_post(ctx: Context, path: str, acc: dict, **kwargs):
 async def _graph_patch(ctx: Context, path: str, acc: dict, **kwargs):
     acc = await _refresh_token_if_needed(ctx, acc)
     resp = await ctx.http.patch(
+        f"{MS_GRAPH_BASE}{path}",
+        headers={"Authorization": f"Bearer {acc['access_token']}"},
+        **kwargs,
+    )
+    return raise_if_auth_expired(resp, acc=acc, provider="microsoft")
+
+
+async def _graph_delete(ctx: Context, path: str, acc: dict, **kwargs):
+    acc = await _refresh_token_if_needed(ctx, acc)
+    resp = await ctx.http.delete(
         f"{MS_GRAPH_BASE}{path}",
         headers={"Authorization": f"Bearer {acc['access_token']}"},
         **kwargs,

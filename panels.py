@@ -31,7 +31,7 @@ async def email_viewer_panel(ctx, message_id: str = "", account: str = "",
     "accounts", slot="right", title="Mail", icon="Users",
     refresh="on_event:account.switched,account.connected,account.disconnected,"
             "filter.created,filter.updated,filter.deleted,"
-            "folder.created,folder.deleted,prefs.updated",
+            "folder.created,folder.updated,folder.deleted,prefs.updated",
 )
 async def accounts_panel(ctx, tab: str = "accounts", **kwargs):
     """Right panel: Accounts / Filters tabs."""

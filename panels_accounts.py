@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 from imperal_sdk import ui
+from mail_providers import get_provider
 from mail_providers.helpers import _all_accounts, _is_microsoft_account, _active_account
 
 log = logging.getLogger(__name__)
@@ -19,11 +20,12 @@ PROVIDER_LABELS = {
 def _tab_bar(active: str) -> ui.UINode:
     tabs = [
         ("accounts", "Accounts", "Users"),
+        ("folders",  "Folders",  "Folder"),
         ("filters",  "Filters",  "Filter"),
     ]
     buttons = [
         ui.Button(
-            label=label, icon=icon,
+            label=label, icon=icon, size="sm",
             variant="primary" if active == key else "outline",
             on_click=ui.Call("__panel__accounts", tab=key),
         )
@@ -155,22 +157,121 @@ async def _build_filters_tab(ctx) -> ui.UINode:
     ], gap=2)
 
 
+# ── Folders tab (info-first live overview) ────────────────────────────────────
+
+async def _build_folders_tab(ctx) -> ui.UINode:
+    acc = await _active_account(ctx, "")
+    if not acc:
+        return ui.Empty(message="No active email account", icon="Folder")
+    active_email = acc.get("email", "")
+    provider = get_provider(acc)
+
+    hidden_keys: set[str] = set()
+    try:
+        prefs_page = await ctx.store.query(
+            "mail_prefs", where={"owner_id": ctx.user.imperal_id}, limit=1
+        )
+        if prefs_page.data:
+            hidden_keys = set(prefs_page.data[0].data.get("hidden_folders") or [])
+    except Exception as exc:
+        log.debug("folders tab prefs read failed: %s", exc)
+
+    live_folders: list[dict] = []
+    if provider and hasattr(provider, "list_folders"):
+        try:
+            live_folders = list(await provider.list_folders(ctx, acc) or [])
+        except Exception as exc:
+            log.warning("folders tab list_folders failed for %s: %s", active_email, exc)
+
+    if not live_folders:
+        return ui.Stack([
+            ui.Text(active_email, variant="caption"),
+            ui.Empty(message="No folders returned by provider", icon="Folder"),
+            ui.Text("Ask Webbee to create, rename, or show/hide folders.", variant="caption"),
+        ], gap=2)
+
+    total_unread = sum(int(f.get("unread", 0) or 0) for f in live_folders)
+    user_folders = sum(1 for f in live_folders if f.get("type") == "user")
+    sorted_folders = sorted(
+        live_folders,
+        key=lambda f: (0 if f.get("type") == "system" else 1, (f.get("name") or "").lower()),
+    )
+
+    items = []
+    for f in sorted_folders:
+        key = f.get("key") or f.get("name") or ""
+        name = f.get("name") or key
+        ftype = f.get("type", "user")
+        total = int(f.get("total", 0) or 0)
+        unread = int(f.get("unread", 0) or 0)
+        is_hidden = key in hidden_keys or name in hidden_keys
+        kind_label = "system" if ftype == "system" else "label"
+        subtitle = f"{total} total · {kind_label}"
+        if is_hidden:
+            subtitle += " · hidden"
+        badge = (
+            ui.Badge(str(unread), color="yellow")
+            if unread > 0
+            else (ui.Badge("hidden", color="gray") if is_hidden else None)
+        )
+        items.append(ui.ListItem(
+            id=f.get("id") or key,
+            title=name,
+            subtitle=subtitle,
+            meta=f"{unread} unread" if unread > 0 else "",
+            icon="Folder" if ftype != "system" else "Inbox",
+            badge=badge,
+            on_click=ui.Call(
+                "__panel__inbox",
+                folder=key,
+                filter_id="",
+                page_cursor="",
+                prev_cursor="",
+                page_num=1,
+                folder_stats_unread=unread,
+            ),
+        ))
+
+    return ui.Stack([
+        ui.Stats([
+            ui.Stat(
+                label=f"Folders ({user_folders} custom)" if user_folders else "Folders",
+                value=len(live_folders),
+                color="gray",
+                icon="Folder",
+            ),
+            ui.Stat(
+                label="Unread",
+                value=total_unread,
+                color="yellow" if total_unread else "gray",
+                icon="Mail",
+            ),
+        ], columns=2),
+        ui.Text(f"Mailbox: {active_email}", variant="caption"),
+        ui.Divider(label="Live folders"),
+        ui.List(items=items),
+        ui.Text("Manage via Webbee: create, rename, delete, label, show/hide.", variant="caption"),
+    ], gap=2)
+
+
 # ── Entry point ───────────────────────────────────────────────────────────────
 
 async def build_accounts_panel(ctx, tab: str = "accounts", **kwargs) -> ui.UINode:
-    """Render accounts/filters right panel with tab switching.
+    """Render accounts/folders/filters right panel with tab switching.
 
     The header text/subtitle change with the active tab (not a static "Mail"
-    for both) — together with each tab's own stat-card colour identity
-    (blue/green for Accounts, purple/orange for Filters) this makes the two
-    modes read as visually distinct at a glance, since switching between them
-    is a single click away.
+    for all) — together with each tab's own stat-card colour identity
+    (blue/green for Accounts, gray/yellow for Folders, purple/orange for
+    Filters) this makes the modes read as visually distinct at a glance.
     """
     tab_bar = _tab_bar(tab)
     try:
         if tab == "filters":
             content = await _build_filters_tab(ctx)
             header_title, header_subtitle = "Smart Filters", "Rules that sort mail automatically"
+        elif tab == "folders":
+            content = await _build_folders_tab(ctx)
+            header_title, header_subtitle = "Folders", "Live provider folders and counts"
         else:
             content = await _build_accounts_tab(ctx)
             header_title, header_subtitle = "Mailboxes", "Accounts connected to this mail client"

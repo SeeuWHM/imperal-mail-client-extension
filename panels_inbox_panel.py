@@ -76,7 +76,7 @@ async def _fetch_inbox_messages(ctx, provider, acc, folder,
     "inbox", slot="left", title="Mail", icon="Mail",
     refresh="on_event:archived,deleted,bulk_archived,bulk_deleted,marked_read,"
             "marked_unread,sent,mail.action,account.switched,account.connected,"
-            "account.disconnected,prefs.updated",
+            "account.disconnected,prefs.updated,folder.created,folder.updated,folder.deleted",
 )
 async def inbox_panel(
     ctx,
@@ -129,11 +129,17 @@ async def inbox_panel(
     msgs_key = _inbox_messages_key(active_email, folder)
     current_page_key = msgs_key if page_num <= 1 else f"{msgs_key}:p{page_num}"
 
+    refresh_btn = ui.Button(
+        "",
+        icon="RefreshCw",
+        variant="ghost",
+        size="sm",
+        on_click=ui.Call("__panel__inbox", folder=folder),
+    )
     header = ui.Stack([
-        ui.Text(active_email[:32], variant="caption"),
-        ui.Button("", icon="RefreshCw", variant="ghost", size="sm",
-                   on_click=ui.Call("__panel__inbox", folder=folder)),
-    ], direction="h", gap=1)
+        ui.Text(active_email[:32], variant="caption", truncate=True),
+        refresh_btn,
+    ], direction="h", gap=1, align="center", justify="between")
 
     try:
         if page_cursor:
@@ -238,13 +244,11 @@ async def inbox_panel(
         display_messages = local + server_extra
         unread_display   = 0
         show_cursor      = ""
-        show_total       = 0
         carried_unread   = folder_stats_unread
     else:
         display_messages = inbox_msgs.messages
         unread_display   = effective_unread
         show_cursor      = inbox_msgs.next_cursor
-        show_total       = inbox_msgs.total_in_folder
         carried_unread   = inbox_msgs.unread_in_folder or folder_stats_unread
 
     search_bar = ui.Input(
@@ -295,10 +299,15 @@ async def inbox_panel(
                 ))
 
     filters_bar = await build_filters_bar(ctx, active_filter_id=filter_id)
-    parts = [header, folder_tabs]
-    if filters_bar: parts.append(filters_bar)
-    parts.append(search_bar)
-    if search_status: parts.append(search_status)
+    toolbar_children: list[ui.UINode] = [folder_tabs]
+    if filters_bar:
+        toolbar_children.append(filters_bar)
+    toolbar = ui.Stack(toolbar_children, direction="h", gap=1, align="center")
+
+    parts = [header, toolbar, search_bar]
+    if search_status:
+        parts.append(search_status)
     parts.append(email_list)
-    if nav_buttons: parts.append(ui.Stack(nav_buttons, direction="h", gap=2))
+    if nav_buttons:
+        parts.append(ui.Stack(nav_buttons, direction="h", gap=2, align="center", justify="center"))
     return ui.Stack(parts, gap=1)

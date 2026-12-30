@@ -82,7 +82,7 @@ async def fn_archive(ctx, params: ArchiveParams) -> ActionResult:
                     summary=f"Archived {r.succeeded} email(s) matching '{q}'.",
                     refresh_panels=["inbox"],
                 )
-            ctx.background_task(_archive_bg(), long_running=True)
+            await ctx.background_task(_archive_bg(), long_running=True)
             return ActionResult.success(
                 summary=f"Started background archive of emails matching '{q}'.",
             )
@@ -127,7 +127,7 @@ async def fn_delete(ctx, params: DeleteParams) -> ActionResult:
                     summary=f"Moved {r.succeeded} email(s) to Trash (query: '{q}').",
                     refresh_panels=["inbox"],
                 )
-            ctx.background_task(_delete_bg(), long_running=True)
+            await ctx.background_task(_delete_bg(), long_running=True)
             return ActionResult.success(
                 summary=f"Started background move to Trash of emails matching '{q}'.",
             )
@@ -178,7 +178,7 @@ async def fn_mark_read(ctx, params: MarkReadParams) -> ActionResult:
                     summary=f"Marked {r.succeeded} email(s) as {_label} (query: '{q}').",
                     refresh_panels=["inbox"],
                 )
-            ctx.background_task(_mark_read_bg(), long_running=True)
+            await ctx.background_task(_mark_read_bg(), long_running=True)
             return ActionResult.success(
                 summary=f"Started background mark-as-{label} of emails matching '{q}'.",
             )
@@ -352,7 +352,7 @@ async def fn_apply_actions(ctx, params: ApplyActionsParams) -> ActionResult:
             else:
                 # Slow path (IMAP/MS): apply each operation sequentially
                 last = BulkOperationResult(operation=ops_str, succeeded=0, total=len(ids))
-                for op in params.operations:
+                for op in core_ops:
                     if op == "read":
                         last = await impl_bulk_mark_read(ctx, ids_str, account=params.account)
                     elif op == "unread":
@@ -436,7 +436,7 @@ async def fn_inbox_cleanup(ctx, params: InboxCleanupParams) -> ActionResult:
                 refresh_panels=["inbox"],
             )
 
-        ctx.background_task(_cleanup_bg(), long_running=True)
+        await ctx.background_task(_cleanup_bg(), long_running=True)
         return ActionResult.success(
             summary=f"Started background inbox cleanup ({op_label}).",
         )
@@ -483,7 +483,7 @@ async def fn_purge(ctx, params: PurgeUnifiedParams) -> ActionResult:
                     summary=f"Permanently deleted {r.succeeded} email(s) (query: '{q}').",
                     refresh_panels=["inbox"],
                 )
-            ctx.background_task(_purge_bg(), long_running=True)
+            await ctx.background_task(_purge_bg(), long_running=True)
             return ActionResult.success(
                 summary=f"Started background permanent delete of emails matching '{q}'.",
             )

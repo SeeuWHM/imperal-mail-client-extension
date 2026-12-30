@@ -1,5 +1,26 @@
 # Changelog
 
+## [6.7.0] — 2026-12-30 — Universal folders/labels, full agent handles, compact minimalist UI & SDK 6.19.7 manifest
+
+### Added
+- **Universal provider folder & label CRUD** across Google (`google_write.py`), Microsoft (`microsoft_write.py`), and IMAP (`mail_providers/imap_folders.py`, `imap.py`) behind a unified `BaseMailProvider` interface: `list_folders`, `create_folder`, `rename_folder`, `delete_folder`, `apply_label`, `remove_label`.
+- **New `@chat.function` agent handles** (`handlers_folders.py`): `rename_mail_folder`, `apply_label`, `remove_label` (total tools: 50, up from 47).
+- **Live provider folder sync in `list_mail_folders`** (`handlers_filters.py`, `schemas_sdl_rules.py`, `schemas_sdl_builders_rules.py`): returns live provider folders/labels with `total`/`unread` counts and `provider` metadata merged with visibility preferences.
+- **Right-panel `Folders` tab** (`panels_accounts.py`): info-first live folder overview with system/label tags, total/unread counts, and hidden status.
+- **Regression tests**: `tests/test_universal_folders.py` and `tests/test_compact_ui_and_handles.py`.
+
+### Changed
+- **Compact minimalist left inbox panel** (`panels_inbox.py`, `panels_inbox_panel.py`, `panels_filters_bar.py`): replaced wrapping folder button wall and bulky filter `Form` + `Apply` button with single-row dropdown `ui.Menu` controls (keeping `ui.Menu` compatible with SDK 5.9.12+).
+- **Folder visibility & events**: custom folders respect `visible_folders`; `set_folder_prefs` preserves `custom_folders` and uses `all_mail` for Google/Yahoo/OAuth providers; `inbox` and `accounts` panels refresh on `folder.updated`.
+- **Canonical secrets API** (`app.py`): switched app-scope secrets from private `ext._secrets` assignment to `ext.secret(..., scope="app", env_fallback=...)`.
+- **Rebuilt `imperal.json`** with `imperal-sdk` 6.19.7 (50 tools, 6 panels, 0 validation errors).
+
+### Fixed
+- Awaited all `ctx.background_task(...)` calls in `handlers_manage.py`.
+- Removed undeclared `imap_encryption_key` secret lookup in `mail_providers/imap.py`.
+- Conflict resolution in `_ops_to_labels` (`handlers_manage_impl.py`) so remove wins when conflicting ops are passed.
+- Added missing `"google"` to `_ALLMAIL_PROVIDERS` (`panels_inbox.py`).
+
 ## [6.6.5] — 2026-11-23 — K2: Structured `AUTH_EXPIRED` signal on mailbox OAuth/IMAP/SMTP auth failures
 
 ### Added

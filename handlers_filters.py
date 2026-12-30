@@ -17,7 +17,7 @@ from ctx_helpers import _get_acc
 from mail_providers.helpers import _active_account
 from schemas_params import (
     CreateFilterParams, UpdateFilterParams, FilterIdParam,
-    SetFolderPrefsParams, EmptyParams,
+    SetFolderPrefsParams, EmptyParams, AccountParam,
 )
 from schemas_sdl_builders import SearchPage, build_search_page
 from schemas_sdl_builders_rules import (
@@ -345,10 +345,16 @@ async def fn_set_folder_prefs(ctx, params: SetFolderPrefsParams) -> ActionResult
         else:
             all_folders = ["INBOX", "sent", "drafts", "spam", "trash", "starred", "archive"]
         hidden = [f for f in all_folders if f not in visible] if visible else []
-        doc_data = {"owner_id": uid, "visible_folders": visible, "hidden_folders": hidden}
         if existing.data:
+            doc_data = {
+                **existing.data[0].data,
+                "owner_id": uid,
+                "visible_folders": visible,
+                "hidden_folders": hidden,
+            }
             await ctx.store.update(PREFS_COLLECTION, existing.data[0].id, doc_data)
         else:
+            doc_data = {"owner_id": uid, "visible_folders": visible, "hidden_folders": hidden}
             await ctx.store.create(PREFS_COLLECTION, doc_data)
         summary = (f"Showing folders: {', '.join(visible)}."
                    if visible else "Showing all folders.")
@@ -386,16 +392,17 @@ async def fn_get_folder_prefs(ctx, params: EmptyParams) -> ActionResult:
 @chat.function("list_mail_folders", action_type="read",
                data_model=MailFoldersResult,
                description=(
-                   "List all available mail folders and custom labels, showing which are visible "
-                   "or hidden in the panel. Gmail shows 'All Mail' instead of 'Archive' (Gmail has "
-                   "no system Archive folder). Custom folders created via create_mail_folder() also "
-                   "appear here. Use when user asks 'what folders do I have'."
+                   "List ALL mail folders and custom labels directly from the connected email "
+                   "provider (Gmail labels, Outlook mailFolders, IMAP folders) with live "
+                   "total/unread counts, plus which are visible or hidden in the panel. "
+                   "Gmail uses 'All Mail' instead of 'Archive'. Use when user asks 'what folders "
+                   "or labels do I have' or before renaming/deleting/filtering folders."
                ))
-async def fn_list_mail_folders(ctx, params: EmptyParams) -> ActionResult:
-    """List available mail folders + custom labels + current visibility preferences."""
+async def fn_list_mail_folders(ctx, params: AccountParam) -> ActionResult:
+    """List live provider folders/labels with counts + visibility preferences."""
     try:
         from panels_inbox import FOLDERS, _ALLMAIL_PROVIDERS
-        acc = await _active_account(ctx, "")
+        acc, provider = await _get_acc(ctx, params.account)
         ptype = acc.get("provider", "oauth") if acc else "oauth"
         is_allmail = ptype in _ALLMAIL_PROVIDERS
 
@@ -408,20 +415,49 @@ async def fn_list_mail_folders(ctx, params: EmptyParams) -> ActionResult:
             hidden_keys = d.get("hidden_folders") or []
             custom_folders = d.get("custom_folders") or []
 
-        all_keys = [
+        live_folders: list[dict] = []
+        if acc and provider and hasattr(provider, "list_folders"):
+            try:
+                live_folders = list(await provider.list_folders(ctx, acc) or [])
+            except Exception as ex:
+                log.warning("fn_list_mail_folders: provider.list_folders failed: %s", ex)
+
+        base_keys = [
             f["key"] for f in FOLDERS
             if not (f["key"] == "archive" and is_allmail)
             and not (f["key"] == "all_mail" and not is_allmail)
-        ] + custom_folders
+        ]
+        all_keys: list[str] = []
+        seen: set[str] = set()
+        for k in base_keys:
+            if k not in seen:
+                all_keys.append(k)
+                seen.add(k)
+        for lf in live_folders:
+            lk = lf.get("key") or lf.get("name") or ""
+            if lk and lk not in seen:
+                all_keys.append(lk)
+                seen.add(lk)
+        for cf in custom_folders:
+            if cf and cf not in seen:
+                all_keys.append(cf)
+                seen.add(cf)
 
         visible = [k for k in all_keys if k not in hidden_keys]
-        summary = f"Visible: {', '.join(visible) or 'all'}"
+        user_count = sum(1 for f in live_folders if f.get("type") == "user")
+        summary = f"{len(all_keys)} folder(s) on {ptype}"
+        if user_count:
+            summary += f" ({user_count} custom/label)"
         if hidden_keys:
             summary += f". Hidden: {', '.join(hidden_keys)}"
-        if custom_folders:
-            summary += f". Custom: {', '.join(custom_folders)}"
         return ActionResult.success(
-            data=build_mail_folders(all_keys, visible, hidden_keys),
+            data=build_mail_folders(
+                all_keys,
+                visible,
+                hidden_keys,
+                provider=ptype,
+                folders=live_folders,
+            ),
             summary=summary + ".",
         )
     except Exception as e:

@@ -141,6 +141,34 @@ class BaseMailProvider(ABC):
         """
         return self.err("Native filter deletion is not supported for this provider")
 
+    async def list_folders(self, ctx: Context, acc: dict) -> list[dict]:
+        """List all system and custom folders/labels with total/unread counts.
+        Each item: {id, name, key, type ('system'|'user'), total, unread, parent_id}.
+        """
+        return []
+
+    async def create_folder(self, ctx: Context, acc: dict, folder_name: str) -> dict:
+        """Create a custom folder/label in the mail provider."""
+        return self.err("Folder creation is not supported for this provider")
+
+    async def rename_folder(self, ctx: Context, acc: dict, old_name: str, new_name: str) -> dict:
+        """Rename a custom folder/label in the mail provider."""
+        return self.err("Folder renaming is not supported for this provider")
+
+    async def delete_folder(self, ctx: Context, acc: dict, folder_name: str) -> dict:
+        """Delete a custom folder/label in the mail provider."""
+        return self.err("Folder deletion is not supported for this provider")
+
+    async def apply_label(self, ctx: Context, acc: dict, message_ids: list[str],
+                          label_name: str) -> dict:
+        """Apply a label (or move to folder on folder-only providers) to messages."""
+        return self.err("Applying labels is not supported for this provider")
+
+    async def remove_label(self, ctx: Context, acc: dict, message_ids: list[str],
+                           label_name: str) -> dict:
+        """Remove a label from messages (label-based providers like Gmail)."""
+        return self.err("Removing labels is not supported for this provider")
+
     @staticmethod
     def ok(**kwargs) -> dict:
         return {"RESULT": "SUCCESS", **kwargs}

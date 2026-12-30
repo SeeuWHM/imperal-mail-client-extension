@@ -1,11 +1,13 @@
 """Google Mail Provider — write/action operations (send, reply, forward, manage)."""
 from __future__ import annotations
 
+import asyncio
+
 from imperal_sdk import Context
 
 from .helpers import (
     GMAIL_API,
-    _api_get, _api_post,
+    _api_get, _api_post, _api_patch, _api_delete,
     _refresh_token_if_needed,
     _remove_from_cache, _update_read_in_cache,
     _build_message, _decode_body, _header, _short_sender,
@@ -125,16 +127,13 @@ class GoogleWriteMixin:
     async def _find_label_id(self, ctx: Context, acc: dict, name: str) -> str | None:
         """Look up a Gmail label ID by display name (case-insensitive)."""
         try:
-            acc = await _refresh_token_if_needed(ctx, acc)
-            resp = await ctx.http.get(
-                f"{GMAIL_API}/labels",
-                headers={"Authorization": f"Bearer {acc['access_token']}"},
-            )
-            raise_if_auth_expired(resp, acc=acc, provider="google")
+            resp = await _api_get(ctx, "labels", acc)
             if resp.status_code == 200:
                 for label in resp.json().get("labels", []):
                     if label.get("name", "").lower() == name.lower():
                         return label.get("id")
+        except MailAuthExpiredError:
+            raise
         except Exception:
             pass
         return None
@@ -274,6 +273,96 @@ class GoogleWriteMixin:
         except Exception as e:
             return self.err(f"batchDelete failed: {e}")
 
+    async def list_folders(self, ctx: Context, acc: dict) -> list[dict]:
+        """List all Gmail system and user labels with total/unread counts."""
+        sys_key_map = {
+            "INBOX": "INBOX", "SENT": "sent", "SPAM": "spam",
+            "TRASH": "trash", "DRAFT": "drafts", "STARRED": "starred",
+        }
+        resp = await _api_get(ctx, "labels", acc)
+        if resp.status_code != 200:
+            return []
+        raw_labels = resp.json().get("labels", []) or []
+        sem = asyncio.Semaphore(10)
+
+        async def _detail(lbl: dict) -> dict:
+            lid = lbl.get("id", "")
+            name = lbl.get("name", lid)
+            ltype = lbl.get("type", "user")
+            total = unread = 0
+            if lid:
+                async with sem:
+                    try:
+                        dresp = await _api_get(ctx, f"labels/{lid}", acc)
+                        if dresp.status_code == 200:
+                            dd = dresp.json()
+                            total = int(dd.get("messagesTotal", 0) or 0)
+                            unread = int(dd.get("messagesUnread", 0) or 0)
+                    except MailAuthExpiredError:
+                        raise
+                    except Exception:
+                        pass
+            parent_id = name.rsplit("/", 1)[0] if ltype == "user" and "/" in name else ""
+            key = sys_key_map.get(lid.upper(), name) if ltype == "system" else name
+            return {
+                "id": lid,
+                "name": name,
+                "key": key,
+                "type": ltype,
+                "total": total,
+                "unread": unread,
+                "parent_id": parent_id,
+            }
+
+        return list(await asyncio.gather(*[_detail(l) for l in raw_labels]))
+
+    async def apply_label(self, ctx: Context, acc: dict, message_ids: list[str],
+                          label_name: str) -> dict:
+        """Apply a Gmail label to one or more messages in a single batchModify call."""
+        if not message_ids:
+            return self.err("No message IDs provided.")
+        return await self.bulk_apply_label(ctx, acc, message_ids, label_name)
+
+    async def remove_label(self, ctx: Context, acc: dict, message_ids: list[str],
+                           label_name: str) -> dict:
+        """Remove a Gmail label from one or more messages in a single batchModify call."""
+        if not message_ids:
+            return self.err("No message IDs provided.")
+        label_id = await self._find_label_id(ctx, acc, label_name)
+        if not label_id:
+            return self.err(f"Gmail label '{label_name}' not found.")
+        return await self._batch_modify(ctx, acc, message_ids, remove_labels=[label_id])
+
+    async def rename_folder(self, ctx: Context, acc: dict, old_name: str, new_name: str) -> dict:
+        """Rename a user Gmail label (system labels cannot be renamed)."""
+        try:
+            list_resp = await _api_get(ctx, "labels", acc)
+            if list_resp.status_code != 200:
+                return self.err(f"Could not list labels: {list_resp.status_code}")
+            labels = list_resp.json().get("labels", [])
+            label = next(
+                (l for l in labels if l.get("name", "").lower() == old_name.lower()),
+                None,
+            )
+            if not label:
+                return self.err(f"Gmail label '{old_name}' not found.")
+            if label.get("type") == "system":
+                return self.err(f"Cannot rename system label '{old_name}'.")
+            resp = await _api_patch(ctx, f"labels/{label['id']}", acc, json={"name": new_name})
+            if resp.status_code in (200, 201):
+                d = resp.json()
+                return self.ok(
+                    renamed=True,
+                    folder_id=d.get("id", label["id"]),
+                    old_name=old_name,
+                    folder_name=d.get("name", new_name),
+                )
+            return self.err(f"Rename label failed {resp.status_code}: {resp.text[:200]}")
+        except MailAuthExpiredError:
+            raise
+        except Exception as e:
+            return self.err(f"Gmail rename_folder failed: {e}")
+
     async def create_folder(self, ctx: Context, acc: dict, folder_name: str) -> dict:
         """Create a Gmail label (labels are Gmail's folder equivalent)."""
         try:
@@ -297,13 +386,7 @@ class GoogleWriteMixin:
     async def delete_folder(self, ctx: Context, acc: dict, folder_name: str) -> dict:
         """Delete a Gmail label by name (emails inside are NOT deleted)."""
         try:
-            acc = await _refresh_token_if_needed(ctx, acc)
-            # List all labels to find the ID by name
-            list_resp = await ctx.http.get(
-                f"{GMAIL_API}/labels",
-                headers={"Authorization": f"Bearer {acc['access_token']}"},
-            )
-            raise_if_auth_expired(list_resp, acc=acc, provider="google")
+            list_resp = await _api_get(ctx, "labels", acc)
             if list_resp.status_code != 200:
                 return self.err(f"Could not list labels: {list_resp.status_code}")
             labels = list_resp.json().get("labels", [])
@@ -318,11 +401,7 @@ class GoogleWriteMixin:
                 return self.err(
                     f"Cannot delete system label '{folder_name}' (INBOX, Sent, Trash, etc.)."
                 )
-            del_resp = await ctx.http.delete(
-                f"{GMAIL_API}/labels/{label['id']}",
-                headers={"Authorization": f"Bearer {acc['access_token']}"},
-            )
-            raise_if_auth_expired(del_resp, acc=acc, provider="google")
+            del_resp = await _api_delete(ctx, f"labels/{label['id']}", acc)
             if del_resp.status_code in (200, 204, 404):
                 return self.ok(deleted=True, folder_name=folder_name)
             return self.err(f"Delete label failed {del_resp.status_code}: {del_resp.text[:200]}")

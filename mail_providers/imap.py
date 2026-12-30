@@ -21,6 +21,11 @@ from .imap_read import (
     _sync_imap_read, _sync_imap_search, _sync_imap_folder,
     _sync_imap_download_attachment,
 )
+from .imap_folders import (
+    _SYSTEM_NAME_MAP,
+    _sync_imap_list_folders, _sync_imap_create_folder,
+    _sync_imap_rename_folder, _sync_imap_delete_folder,
+)
 from .imap_write import (
     _sync_smtp_send, _sync_smtp_xoauth2_send, _save_to_imap_sent,
     _sync_imap_move, _sync_imap_flag_op, _sync_imap_purge,
@@ -54,12 +59,9 @@ class ImapMailProvider(ImapBulkMixin, BaseMailProvider):
                             "password": password, "access_token": ""}
             except Exception:
                 pass
-        # Migration fallback: old Fernet-encrypted password in store
-        if acc.get("password") and acc.get("password_encrypted"):
-            enc_key = await ctx.secrets.get("imap_encryption_key")
-            password = _decrypt_password(acc.get("password", ""), True, enc_key)
-        else:
-            password = acc.get("password", "")
+        # Legacy encryption-key fallback removed: only declared secrets are used.
+        # Unencrypted password fallback remains only for pre-secrets records.
+        password = acc.get("password", "")
         return {"host": acc.get("imap_host", ""), "port": acc.get("imap_port", 993),
                 "password": password, "access_token": ""}
 
@@ -85,8 +87,8 @@ class ImapMailProvider(ImapBulkMixin, BaseMailProvider):
     async def _save_sent_async(self, email_addr: str, args: dict, msg_bytes: bytes) -> None:
         """Save sent copy to IMAP Sent folder.
 
-        Awaited directly — asyncio.ensure_future is unreliable inside Temporal
-        activities (the worker runtime may cancel pending tasks on activity return).
+        Awaited directly — asyncio.ensure_future is unreliable inside worker
+        activities (the worker runtime may cancel pending tasks on return).
         _save_to_imap_sent already has its own try/except so failures are non-fatal.
         """
         await asyncio.to_thread(
@@ -353,6 +355,85 @@ class ImapMailProvider(ImapBulkMixin, BaseMailProvider):
             await _remove_from_cache(ctx, email_addr, message_id)
             return self.ok(purged=True, message_id=message_id, folder=from_folder)
         return self.err(f"IMAP purge failed: {err}")
+
+    async def list_folders(self, ctx: Context, acc: dict) -> list[dict]:
+        """List all selectable IMAP folders with total/unread counts."""
+        acc = await self._ensure_token(ctx, acc)
+        args = await self._imap_args(ctx, acc)
+        try:
+            return await asyncio.to_thread(
+                _sync_imap_list_folders, acc.get("email", ""), args["host"], args["port"],
+                password=args["password"], access_token=args["access_token"],
+            )
+        except MailAuthExpiredError:
+            raise
+        except Exception as e:
+            log.warning("IMAP list_folders failed for %s: %s", acc.get("email", "?"), e)
+            return []
+
+    async def create_folder(self, ctx: Context, acc: dict, folder_name: str) -> dict:
+        """Create a server-side IMAP folder."""
+        name = (folder_name or "").strip()
+        if not name:
+            return self.err("Folder name cannot be empty.")
+        acc = await self._ensure_token(ctx, acc)
+        args = await self._imap_args(ctx, acc)
+        ok, err = await asyncio.to_thread(
+            _sync_imap_create_folder, acc.get("email", ""), args["host"], args["port"], name,
+            password=args["password"], access_token=args["access_token"],
+        )
+        if ok:
+            return self.ok(created=True, folder_id=name, folder_name=name)
+        return self.err(f"IMAP create_folder failed: {err}")
+
+    async def rename_folder(self, ctx: Context, acc: dict, old_name: str, new_name: str) -> dict:
+        """Rename a user IMAP folder (system folders are protected)."""
+        old_n = (old_name or "").strip()
+        new_n = (new_name or "").strip()
+        if not old_n or not new_n:
+            return self.err("Old and new folder names are required.")
+        if old_n.lower() in _SYSTEM_NAME_MAP:
+            return self.err(f"Cannot rename system folder '{old_n}'.")
+        acc = await self._ensure_token(ctx, acc)
+        args = await self._imap_args(ctx, acc)
+        ok, err = await asyncio.to_thread(
+            _sync_imap_rename_folder, acc.get("email", ""), args["host"], args["port"],
+            old_n, new_n, password=args["password"], access_token=args["access_token"],
+        )
+        if ok:
+            return self.ok(renamed=True, old_name=old_n, folder_name=new_n, folder_id=new_n)
+        return self.err(f"IMAP rename_folder failed: {err}")
+
+    async def delete_folder(self, ctx: Context, acc: dict, folder_name: str) -> dict:
+        """Delete a user IMAP folder (system folders are protected)."""
+        name = (folder_name or "").strip()
+        if not name:
+            return self.err("Folder name cannot be empty.")
+        if name.lower() in _SYSTEM_NAME_MAP:
+            return self.err(f"Cannot delete system folder '{name}'.")
+        acc = await self._ensure_token(ctx, acc)
+        args = await self._imap_args(ctx, acc)
+        ok, err = await asyncio.to_thread(
+            _sync_imap_delete_folder, acc.get("email", ""), args["host"], args["port"], name,
+            password=args["password"], access_token=args["access_token"],
+        )
+        if ok:
+            return self.ok(deleted=True, folder_name=name)
+        return self.err(f"IMAP delete_folder failed: {err}")
+
+    async def apply_label(self, ctx: Context, acc: dict, message_ids: list[str],
+                          label_name: str) -> dict:
+        """IMAP folders are single-container; return an explicit unsupported error."""
+        return self.err(
+            "IMAP accounts do not support multi-labels. Use move() to place messages in a folder."
+        )
+
+    async def remove_label(self, ctx: Context, acc: dict, message_ids: list[str],
+                           label_name: str) -> dict:
+        """IMAP folders are single-container; return an explicit unsupported error."""
+        return self.err(
+            "IMAP accounts do not support multi-labels. Use move() to move messages between folders."
+        )
 
     async def get_thread(self, ctx: Context, acc: dict, thread_id: str) -> dict:
         return self.err("Thread view is not available for IMAP accounts.")

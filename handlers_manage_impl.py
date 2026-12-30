@@ -130,8 +130,7 @@ def _ops_to_labels(operations: list[str]) -> tuple[list[str], list[str]]:
         elif op == "star":    add.add("STARRED")
         elif op == "unstar":  remove.add("STARRED")
     # Resolve conflicts: if both add+remove same label, remove wins
-    remove -= remove & add
-    add -= add & remove
+    add -= remove
     return sorted(add), sorted(remove)
 
 
