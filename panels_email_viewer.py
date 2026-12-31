@@ -226,8 +226,12 @@ async def build_email_viewer(
     account_email = acc.get("email", "")
 
     try:
-        sig_params = inspect.signature(provider.read_email).parameters
-        if "folder" in sig_params:
+        try:
+            supports_folder = "folder" in inspect.signature(provider.read_email).parameters
+        except (TypeError, ValueError):
+            # Python 3.10 raises TypeError inside inspect.signature(AsyncMock(...))
+            supports_folder = False
+        if supports_folder:
             result = await provider.read_email(ctx, acc, message_id, folder=folder)
         else:
             result = await provider.read_email(ctx, acc, message_id)
