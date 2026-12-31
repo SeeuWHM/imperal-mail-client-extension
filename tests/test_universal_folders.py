@@ -176,9 +176,9 @@ def test_folder_tabs_respect_visible_folders_and_hide_unwanted_custom():
         ],
     )
     data = node.to_dict()
-    menu = data["props"]["children"][0]
-    assert menu["type"] == "Menu"
-    labels = [item["label"] for item in menu["props"]["items"] if not item.get("separator")]
+    select = data["props"]["children"][0]
+    assert select["type"] == "Select"
+    labels = [item["label"] for item in select["props"]["options"]]
     assert "Inbox (757)" in labels
     assert "Starred (3)" in labels
     assert "Sent" in labels
@@ -218,9 +218,9 @@ def test_allmail_providers_includes_google():
         active_email="u@gmail.com",
         provider_type="google",
     )
-    menu = node.to_dict()["props"]["children"][0]
-    assert menu["type"] == "Menu"
-    labels = [item["label"] for item in menu["props"]["items"] if not item.get("separator")]
+    select = node.to_dict()["props"]["children"][0]
+    assert select["type"] == "Select"
+    labels = [item["label"] for item in select["props"]["options"]]
     assert "All Mail" in labels
     assert "Archive" not in labels
 

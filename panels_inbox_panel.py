@@ -26,7 +26,7 @@ from cache_model_defs import InboxMessages
 log = logging.getLogger(__name__)
 
 INBOX_INLINE_LIMIT = 25
-INBOX_CACHE_TTL    = 60
+INBOX_CACHE_TTL    = 120
 
 async def _fetch_inbox_messages(ctx, provider, acc, folder,
                                 cursor_data: dict | None = None) -> InboxMessages:
@@ -37,34 +37,42 @@ async def _fetch_inbox_messages(ctx, provider, acc, folder,
     except (asyncio.TimeoutError, Exception):
         pass
 
-    total_in_folder = unread_in_folder = 0
-    if cursor_data is None:
+    async def _load_stats() -> tuple[int, int]:
+        if cursor_data is not None:
+            return 0, 0
         try:
             stats = await asyncio.wait_for(
                 provider.get_folder_stats(ctx, acc, folder), timeout=5.0)
-            total_in_folder  = stats.get("total", 0)
-            unread_in_folder = stats.get("unread", 0)
+            return stats.get("total", 0), stats.get("unread", 0)
         except (asyncio.TimeoutError, Exception):
-            pass
+            return 0, 0
 
-    messages, next_cursor_encoded = [], ""
-    try:
-        msgs, next_cursor_data, has_more = await asyncio.wait_for(
-            provider.fetch_page(ctx, acc, folder, INBOX_INLINE_LIMIT, cursor_data),
-            timeout=10.0,
-        )
-        messages = [
-            {**m, "message_id": m["id"]} if "id" in m and "message_id" not in m else m
-            for m in msgs
-        ]
-        if has_more and next_cursor_data:
-            next_cursor_encoded = encode_cursor(
-                acc.get("provider", "oauth"), next_cursor_data,
-                account=email) or ""
-    except asyncio.TimeoutError:
-        log.warning("fetch_page timeout folder=%s account=%s", folder, email)
-    except Exception as e:
-        log.warning("inbox fetch_page failed folder=%s: %s", folder, e)
+    async def _load_page() -> tuple[list[dict], str]:
+        try:
+            msgs, next_cursor_data, has_more = await asyncio.wait_for(
+                provider.fetch_page(ctx, acc, folder, INBOX_INLINE_LIMIT, cursor_data),
+                timeout=10.0,
+            )
+            page_msgs = [
+                {**m, "message_id": m["id"]} if "id" in m and "message_id" not in m else m
+                for m in msgs
+            ]
+            enc = ""
+            if has_more and next_cursor_data:
+                enc = encode_cursor(
+                    acc.get("provider", "oauth"), next_cursor_data,
+                    account=email) or ""
+            return page_msgs, enc
+        except asyncio.TimeoutError:
+            log.warning("fetch_page timeout folder=%s account=%s", folder, email)
+            return [], ""
+        except Exception as e:
+            log.warning("inbox fetch_page failed folder=%s: %s", folder, e)
+            return [], ""
+
+    (total_in_folder, unread_in_folder), (messages, next_cursor_encoded) = await asyncio.gather(
+        _load_stats(), _load_page()
+    )
 
     return InboxMessages(
         account_id=email, folder=folder, messages=messages,
@@ -110,8 +118,9 @@ async def inbox_panel(
         page_cursor, prev_cursor, page_num, folder_stats_unread = "", "", 1, 0
         for _fkey in [f["key"] for f in FOLDERS] + ["all_mail"]:
             await _invalidate_first_page(ctx, do_switch_account, _fkey)
-
-    acc = await _active_account(ctx, "")
+        acc = await _active_account(ctx, "")
+    else:
+        acc = next((a for a in accounts if a.get("is_active")), accounts[0])
     if not acc: return ui.Empty(message="No email account available")
     provider, active_email = get_provider(acc), acc.get("email", "")
 
@@ -298,11 +307,13 @@ async def inbox_panel(
                                       folder_stats_unread=carried_unread),
                 ))
 
-    filters_bar = await build_filters_bar(ctx, active_filter_id=filter_id)
+    filters_bar = await build_filters_bar(
+        ctx, active_filter_id=filter_id, active_email=active_email
+    )
     toolbar_children: list[ui.UINode] = [folder_tabs]
     if filters_bar:
         toolbar_children.append(filters_bar)
-    toolbar = ui.Stack(toolbar_children, direction="h", gap=1, align="center")
+    toolbar = ui.Stack(toolbar_children, direction="h", gap=1, align="center", wrap=False)
 
     parts = [header, toolbar, search_bar]
     if search_status:

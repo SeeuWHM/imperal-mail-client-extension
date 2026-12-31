@@ -318,6 +318,65 @@ async def test_html_body_gets_explicit_white_backdrop_for_whmcs_style_mail(monke
     )
 
 
+@pytest.mark.asyncio
+async def test_html_body_sets_explicit_iframe_max_height_and_preserves_full_html_doc(monkeypatch):
+    acc = {"email": "me@example.com", "provider": "oauth"}
+    full_doc = "<!doctype html><html><head><title>Invoice</title></head><body><table><tr><td>Total $99</td></tr></table></body></html>"
+    provider = FakeProvider(_base_email_result(body=full_doc, body_type="html"))
+    monkeypatch.setattr(pv, "_get_acc", AsyncMock(return_value=(acc, provider)))
+
+    node = await pv.build_email_viewer(object(), "msg1", account="me@example.com")
+
+    html_nodes = _find_html_nodes(node)
+    assert html_nodes
+    hnode = html_nodes[0]
+    assert hnode.props.get("sandbox") is True
+    assert hnode.props.get("max_height", 0) >= 600
+    content = hnode.props.get("content", "")
+    assert content.lstrip().lower().startswith("<!doctype html>")
+    assert "<style>" in content and "img{max-width:100%" in content
+
+
+@pytest.mark.asyncio
+async def test_plain_text_body_sets_scaled_iframe_max_height(monkeypatch):
+    acc = {"email": "me@example.com", "provider": "oauth"}
+    long_text = "\n".join(f"Line {i}" for i in range(20))
+    provider = FakeProvider(_base_email_result(body=long_text, body_type="text"))
+    monkeypatch.setattr(pv, "_get_acc", AsyncMock(return_value=(acc, provider)))
+
+    node = await pv.build_email_viewer(object(), "msg1", account="me@example.com")
+
+    html_nodes = _find_html_nodes(node)
+    assert html_nodes
+    assert html_nodes[0].props.get("max_height", 0) >= 400
+
+
+@pytest.mark.asyncio
+async def test_build_email_viewer_passes_folder_hint_when_supported(monkeypatch):
+    class FolderAwareProvider:
+        def __init__(self):
+            self.read_email = AsyncMock(return_value=_base_email_result())
+            self.get_thread = AsyncMock(return_value={})
+
+    acc = {"email": "me@example.com", "provider": "imap"}
+    provider = FolderAwareProvider()
+
+    calls: list[tuple] = []
+
+    async def read_with_folder(ctx, a, message_id, folder="INBOX"):
+        calls.append((ctx, a, message_id, folder))
+        return _base_email_result(subject=f"From {folder}")
+
+    provider.read_email = read_with_folder
+    monkeypatch.setattr(pv, "_get_acc", AsyncMock(return_value=(acc, provider)))
+
+    ctx_obj = object()
+    node = await pv.build_email_viewer(ctx_obj, "msg1", account="me@example.com", folder="sent")
+
+    assert calls == [(ctx_obj, acc, "msg1", "sent")]
+    assert "From sent" in str(node)
+
+
 # ── Attachments: real 'Read text' action wired to read_attachment() ─────────
 
 @pytest.mark.asyncio

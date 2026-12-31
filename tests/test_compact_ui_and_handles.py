@@ -48,7 +48,7 @@ class _FakePage:
 
 # ── Compact minimalist left inbox UI ─────────────────────────────────────────
 
-def test_folder_tabs_render_as_compact_menu_not_wrapping_buttons():
+def test_folder_tabs_render_as_compact_select_not_wrapping_buttons():
     node = _build_folder_tabs(
         folder="INBOX",
         active_email="u@gmail.com",
@@ -57,26 +57,30 @@ def test_folder_tabs_render_as_compact_menu_not_wrapping_buttons():
         provider_type="google",
         custom_folders=["Clients", "Secret Department"],
     )
-    menus = _find_nodes(node, "Menu")
-    assert len(menus) == 1, "folders must render as a single compact dropdown Menu"
-    trigger = menus[0].props.get("trigger")
-    assert trigger is not None and trigger.type == "Button"
-    assert "Inbox" in trigger.props.get("label", "")
+    selects = _find_nodes(node, "Select")
+    assert len(selects) == 1, "folders must render as a single compact non-clipping Select"
+    assert _find_nodes(node, "Menu") == [], "must not use clipped ui.Menu in narrow left panel"
+    sel = selects[0]
+    assert sel.props.get("value") == "INBOX"
+    assert sel.props.get("param_name") == "folder"
+    on_change = sel.props.get("on_change")
+    assert on_change is not None
+    assert on_change.params.get("params", {}).get("folder") == "$value"
 
-    item_labels = [it["label"] for it in menus[0].props.get("items", []) if not it.get("separator")]
-    assert any("Inbox" in lbl and "42" in lbl for lbl in item_labels)
-    assert any("Starred" in lbl and "3" in lbl for lbl in item_labels)
-    assert any("Sent" in lbl for lbl in item_labels)
-    assert any("Trash" in lbl for lbl in item_labels)
-    assert not any("Clients" in lbl for lbl in item_labels)
-    assert not any("Secret Department" in lbl for lbl in item_labels)
+    option_labels = [opt["label"] for opt in sel.props.get("options", [])]
+    assert any("Inbox" in lbl and "42" in lbl for lbl in option_labels)
+    assert any("Starred" in lbl and "3" in lbl for lbl in option_labels)
+    assert any("Sent" in lbl for lbl in option_labels)
+    assert any("Trash" in lbl for lbl in option_labels)
+    assert not any("Clients" in lbl for lbl in option_labels)
+    assert not any("Secret Department" in lbl for lbl in option_labels)
 
     # Top-level wrapper must not wrap into multiple tall button rows
-    assert node.props.get("wrap") is not True
+    assert node.props.get("wrap") is False
 
 
 @pytest.mark.asyncio
-async def test_filters_bar_uses_compact_menu_without_bulky_form():
+async def test_filters_bar_uses_compact_select_without_bulky_form():
     ctx = MagicMock()
     ctx.user.imperal_id = "imp_u_test"
     ctx.store.query = AsyncMock(return_value=_FakePage([
@@ -88,13 +92,19 @@ async def test_filters_bar_uses_compact_menu_without_bulky_form():
 
     assert node is not None
     assert _find_nodes(node, "Form") == [], "filters bar must not render a bulky Form + Apply button"
-    menus = _find_nodes(node, "Menu")
-    assert len(menus) == 1
-    labels = [it["label"] for it in menus[0].props.get("items", []) if not it.get("separator")]
+    assert _find_nodes(node, "Menu") == [], "must not use clipped ui.Menu in narrow left panel"
+    selects = _find_nodes(node, "Select")
+    assert len(selects) == 1
+    sel = selects[0]
+    assert sel.props.get("value") == "f1"
+    assert sel.props.get("param_name") == "filter_id"
+    assert sel.props.get("on_change").params.get("params", {}).get("filter_id") == "$value"
+    labels = [opt["label"] for opt in sel.props.get("options", [])]
     assert "VIP" in labels and "Invoices" in labels
     # Clear button appears when a filter is active
-    buttons = [b for b in _find_nodes(node, "Button") if b is not menus[0].props.get("trigger")]
+    buttons = _find_nodes(node, "Button")
     assert any("Clear" in (b.props.get("label") or "") or b.props.get("icon") == "X" for b in buttons)
+    assert node.props.get("wrap") is False
 
 
 # ── Right panel Folders overview tab (info-first) ────────────────────────────

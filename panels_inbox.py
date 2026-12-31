@@ -129,11 +129,11 @@ def _build_folder_tabs(folder: str, active_email: str,
                        visible_folders: list | None = None,
                        provider_type: str = "",
                        custom_folders: list | None = None) -> ui.UINode:
-    """Compact single-row folder dropdown Menu.
+    """Compact single-row folder Select switcher.
 
-    Replaces the old wrapping wall of folder buttons so the left inbox panel
-    stays minimalist and info-first. Provider-aware: Gmail/Yahoo → All Mail;
-    IMAP/Outlook → Archive.
+    Uses ui.Select (native/portal dropdown) instead of ui.Menu so the open
+    folder list never gets clipped by the narrow left panel boundary.
+    Provider-aware: Gmail/Yahoo → All Mail; IMAP/Outlook → Archive.
     """
     counts = folder_unread or {}
     is_allmail_provider = provider_type in _ALLMAIL_PROVIDERS
@@ -166,47 +166,35 @@ def _build_folder_tabs(folder: str, active_email: str,
 
     all_entries = active_folders + custom_entries
 
-    def _menu_item(f: dict) -> dict:
+    def _option(f: dict) -> dict:
         key = f["key"]
         label = f["label"]
         n = int(counts.get(key, 0) or 0)
-        item_label = f"{label} ({n})" if n > 0 else label
-        icon = "Check" if key == folder else _FOLDER_ICONS.get(key, "Folder")
-        return {
-            "label": item_label,
-            "icon": icon,
-            "on_click": ui.Call(
-                "__panel__inbox",
-                folder=key,
-                filter_id="",
-                page_cursor="",
-                prev_cursor="",
-                page_num=1,
-                folder_stats_unread=0,
-            ),
-        }
+        return {"value": key, "label": f"{label} ({n})" if n > 0 else label}
 
-    menu_items: list[dict] = [_menu_item(f) for f in active_folders]
-    if custom_entries:
-        menu_items.append({"separator": True, "label": ""})
-        menu_items.extend(_menu_item(f) for f in custom_entries)
+    options: list[dict] = [_option(f) for f in all_entries]
+    if not any(o["value"] == folder for o in options):
+        active_n = int(counts.get(folder, 0) or 0)
+        options.insert(0, {
+            "value": folder,
+            "label": f"{folder} ({active_n})" if active_n > 0 else folder,
+        })
 
-    # Determine active folder label + unread count for the compact trigger button
-    active_meta = next((f for f in all_entries if f["key"] == folder), None)
-    active_label = active_meta["label"] if active_meta else folder
-    active_n = int(counts.get(folder, 0) or 0)
-    trigger_label = f"{active_label} ({active_n})" if active_n > 0 else active_label
-
-    menu = ui.Menu(
-        items=menu_items,
-        trigger=ui.Button(
-            trigger_label,
-            icon=_FOLDER_ICONS.get(folder, "Folder"),
-            variant="outline",
-            size="sm",
+    selector = ui.Select(
+        options=options,
+        value=folder,
+        param_name="folder",
+        on_change=ui.Call(
+            "__panel__inbox",
+            folder="$value",
+            filter_id="",
+            page_cursor="",
+            prev_cursor="",
+            page_num=1,
+            folder_stats_unread=0,
         ),
     )
-    return ui.Stack([menu], direction="h", gap=1, align="center")
+    return ui.Stack([selector], direction="h", gap=1, align="center", wrap=False)
 
 
 def _build_email_list(

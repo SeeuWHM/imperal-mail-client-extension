@@ -1,5 +1,20 @@
 # Changelog
 
+## [6.7.1] — 2026-12-31 — Readable sandboxed HTML viewer, non-clipping left-panel Select & faster mail loading
+
+### Changed
+- **HTML & plain-text email viewer sizing (`panels_email_viewer.py`)**: under mandatory `ui.Html(sandbox=True)` (imperal-sdk >= 6.22.0), added explicit iframe heights (`_HTML_IFRAME_HEIGHT = 760` and dynamic `_plain_text_iframe_height`) plus `_wrap_html_email()` to inject responsive base CSS into full HTML documents (preserving sender layout) or wrap HTML fragments in a white/dark-text container.
+- **Non-clipping left-panel navigation (`panels_inbox.py`, `panels_filters_bar.py`, `panels_inbox_panel.py`)**: replaced `ui.Menu` dropdowns (which clipped inside the narrow left panel) with compact `ui.Select` switchers (`on_change` with `$value`) and `wrap=False`.
+- **Faster inbox & email loading**:
+  - `panels_inbox_panel.py`: raised `INBOX_CACHE_TTL` from 60s to 120s, fetched folder stats and message page in parallel via `asyncio.gather`, reused the already-loaded account list instead of querying `_active_account` again, and passed `active_email` to `build_filters_bar`.
+  - `mail_providers/google_read.py`: refreshed OAuth token once before concurrent fetches, added bounded concurrency (`_META_CONCURRENCY`) in `fetch_inbox`, `fetch_page`, and `folder`, and skipped redundant `UNREAD` modify calls when a message is already read.
+  - `mail_providers/microsoft.py`: skipped redundant `PATCH isRead: True` when a message is already marked read.
+  - `mail_providers/imap.py`, `mail_providers/imap_read_message.py`, `panels_email_viewer.py`: passed `folder` hint when supported by `provider.read_email`, probed the hinted IMAP folder first, fetched `(FLAGS RFC822)` in one round-trip, skipped `+FLAGS \Seen` when already seen, and raised IMAP body truncation limit from 4,000 to 120,000 chars so HTML emails are not cut off.
+
+### Tests
+- Updated `tests/test_compact_ui_and_handles.py` and `tests/test_universal_folders.py` for `ui.Select` switchers.
+- Added viewer regression tests in `tests/test_email_viewer_panel.py` for `_wrap_html_email`, `_plain_text_iframe_height`, explicit iframe heights, and passing `folder` hint.
+
 ## [6.7.0] — 2026-12-30 — Universal folders/labels, full agent handles, compact minimalist UI & SDK 6.19.7 manifest
 
 ### Added

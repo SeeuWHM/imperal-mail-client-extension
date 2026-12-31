@@ -1,7 +1,9 @@
 """Mail Client · Email Viewer Panel (center overlay)."""
 from __future__ import annotations
 
+import inspect
 import logging
+import re
 from html import escape as html_escape
 
 from imperal_sdk import ui
@@ -11,6 +13,59 @@ from ctx_helpers import _get_acc
 from mail_providers import get_provider
 
 log = logging.getLogger(__name__)
+
+# Sandboxed iframe (imperal-sdk >= 6.22.0) cannot be auto-measured cross-origin
+# without allow-same-origin, so max_height=0 collapses it to a narrow strip.
+_HTML_IFRAME_HEIGHT = 760
+_EMAIL_BASE_CSS = (
+    "html,body{margin:0;padding:0;background:#ffffff;color:#1a1a1a;"
+    "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;"
+    "font-size:14px;line-height:1.5;word-wrap:break-word;}"
+    "img{max-width:100%;height:auto;}"
+    "table{max-width:100%;}"
+)
+
+
+def _wrap_html_email(body: str) -> str:
+    """Wrap email HTML with a safe white backdrop and responsive base CSS.
+
+    Full HTML documents get base CSS injected into <head> (or right after
+    <html>) instead of being stuffed inside a <div>, preserving sender markup.
+    Fragments are wrapped in an explicit white/dark-text container so
+    corporate mail (e.g. WHMCS) stays readable regardless of app theme.
+    """
+    style_tag = f"<style>{_EMAIL_BASE_CSS}</style>"
+    if re.search(r"<html\b|<body\b|<!doctype\b", body, re.IGNORECASE):
+        if re.search(r"</head>", body, re.IGNORECASE):
+            return re.sub(
+                r"</head>",
+                style_tag + "</head>",
+                body,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        if re.search(r"<body\b[^>]*>", body, re.IGNORECASE):
+            return re.sub(
+                r"(<body\b[^>]*>)",
+                r"\1" + style_tag,
+                body,
+                count=1,
+                flags=re.IGNORECASE,
+            )
+        return style_tag + body
+    return (
+        style_tag
+        + '<div style="background:#ffffff;color:#1a1a1a;'
+        'padding:14px 16px;border-radius:8px;overflow-x:auto">'
+        + body
+        + "</div>"
+    )
+
+
+def _plain_text_iframe_height(text: str) -> int:
+    """Compute a comfortable iframe height for plain-text emails."""
+    lines = max(text.count("\n") + 1, len(text) // 75 + 1)
+    return max(200, min(680, 64 + lines * 24))
 
 
 def _is_forwarded(subject: str) -> bool:
@@ -171,7 +226,11 @@ async def build_email_viewer(
     account_email = acc.get("email", "")
 
     try:
-        result = await provider.read_email(ctx, acc, message_id)
+        sig_params = inspect.signature(provider.read_email).parameters
+        if "folder" in sig_params:
+            result = await provider.read_email(ctx, acc, message_id, folder=folder)
+        else:
+            result = await provider.read_email(ctx, acc, message_id)
     except Exception as e:
         log.warning("read_email failed mid=%s: %s", message_id, e)
         return ui.Error(message=f"Failed to load email: {e}",
@@ -245,18 +304,18 @@ async def build_email_viewer(
             type="warn",
         ))
     # sandbox=True is mandatory in imperal-sdk >= 6.22.0 (P2-3 XSS guard;
-    # sandbox=False raises ValueError). The iframe isolates untrusted email HTML
-    # while theme="light" gives HTML emails a white paper backdrop.
+    # sandbox=False raises ValueError). Because the sandboxed iframe cannot be
+    # auto-measured cross-origin, max_height must be set explicitly so emails
+    # do not collapse into a narrow strip.
     if body:
         if body_type == "html":
-            # Keep an explicit white backdrop + dark fallback text color inside
-            # the HTML wrapper so corporate emails that set dark inline text
-            # without painting a background remain readable regardless of theme.
-            safe_html_body = (
-                '<div style="background:#ffffff;color:#1a1a1a;'
-                'padding:0.75rem;border-radius:0.5rem">' + body + "</div>"
-            )
-            msg_children.append(ui.Html(content=safe_html_body, sandbox=True, theme="light"))
+            safe_html_body = _wrap_html_email(body)
+            msg_children.append(ui.Html(
+                content=safe_html_body,
+                sandbox=True,
+                max_height=_HTML_IFRAME_HEIGHT,
+                theme="light",
+            ))
         else:
             # Plain-text mail has NO design of its own — it must follow the
             # app's own theme instead of being forced to dark-on-white.
@@ -269,9 +328,11 @@ async def build_email_viewer(
                 content=(
                     f'<div style="white-space:pre-wrap;word-break:break-word;'
                     f'font-family:-apple-system,BlinkMacSystemFont,sans-serif;'
-                    f'font-size:14px;line-height:1.65;margin:0">{safe_text}</div>'
+                    f'font-size:14px;line-height:1.65;margin:0;padding:8px 4px">'
+                    f'{safe_text}</div>'
                 ),
                 sandbox=True,
+                max_height=_plain_text_iframe_height(body),
             ))
     else:
         msg_children.append(ui.Empty(message="No content", icon="FileText"))

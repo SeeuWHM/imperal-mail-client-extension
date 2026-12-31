@@ -253,11 +253,12 @@ class MicrosoftMailProvider(MicrosoftWriteMixin, BaseMailProvider):
                     "mime_type": att.get("contentType", "application/octet-stream"),
                 })
 
-        try:
-            await _graph_patch(ctx, f"/me/messages/{message_id}", acc, json={"isRead": True})
-            await _update_read_in_cache(ctx, email_addr, message_id, is_read=True)
-        except Exception:
-            pass
+        if not msg.get("isRead", False):
+            try:
+                await _graph_patch(ctx, f"/me/messages/{message_id}", acc, json={"isRead": True})
+                await _update_read_in_cache(ctx, email_addr, message_id, is_read=True)
+            except Exception:
+                pass
 
         await _save_last_read(ctx, message_id, msg.get("subject", ""),
                               from_data.get("address", ""), "", msg.get("conversationId", ""),

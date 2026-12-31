@@ -87,34 +87,43 @@ def _walk_imap_attachments(msg) -> list[dict]:
     return attachments
 
 
+def _folder_search_order(folder_hint: str = "") -> list[str]:
+    """Order IMAP folders to probe for a UID, putting the hinted folder first."""
+    if not folder_hint:
+        return list(_IMAP_READ_FOLDER_ORDER)
+    hint_low = folder_hint.lower()
+    preferred = list(IMAP_FOLDER_CANDIDATES.get(hint_low, [folder_hint]))
+    if hint_low == "inbox":
+        preferred = ["INBOX"]
+    seen = {f.lower() for f in preferred}
+    return preferred + [f for f in _IMAP_READ_FOLDER_ORDER if f.lower() not in seen]
+
+
 def _sync_imap_read(email_addr: str, host: str, port: int, message_id: str,
-                    *, password: str = "", access_token: str = "") -> dict:
-    """Fetch and parse a single message by UID, searching across all common folders."""
+                    *, password: str = "", access_token: str = "",
+                    folder_hint: str = "") -> dict:
+    """Fetch and parse a single message by UID, probing the hinted folder first."""
     imap = _imap_connect_auth(email_addr, host, port, password=password, access_token=access_token)
     uid_bytes = message_id.encode()
-    for folder in _IMAP_READ_FOLDER_ORDER:
+    for folder in _folder_search_order(folder_hint):
         try:
             r, _ = imap.select(f'"{folder}"')
             if r != "OK":
                 continue
-            _, msg_data = imap.uid("FETCH", uid_bytes, "(RFC822)")
+            _, msg_data = imap.uid("FETCH", uid_bytes, "(FLAGS RFC822)")
             if not msg_data or not msg_data[0]:
                 continue
+            flags_line = msg_data[0][0] if isinstance(msg_data[0], tuple) else b""
+            replied = b"\\Answered" in (flags_line if isinstance(flags_line, bytes) else b"")
             raw = msg_data[0][1] if isinstance(msg_data[0], tuple) else msg_data[0]
             if not raw:
                 continue
             msg = email_lib.message_from_bytes(raw)
-            imap.uid("STORE", uid_bytes, "+FLAGS", "\\Seen")
-            replied = False
-            try:
-                _, flags_resp = imap.uid("FETCH", uid_bytes, "FLAGS")
-                if flags_resp and flags_resp[0]:
-                    flags_line = flags_resp[0]
-                    if isinstance(flags_line, tuple):
-                        flags_line = flags_line[0]
-                    replied = b"\\Answered" in (flags_line if isinstance(flags_line, bytes) else b"")
-            except Exception:
-                pass
+            if not isinstance(flags_line, bytes) or b"\\Seen" not in flags_line:
+                try:
+                    imap.uid("STORE", uid_bytes, "+FLAGS", "\\Seen")
+                except Exception:
+                    pass
             imap.logout()
             body, body_type = _parse_imap_body(msg)
             attachments = _walk_imap_attachments(msg)

@@ -43,26 +43,33 @@ class GoogleReadMixin:
 
     async def fetch_inbox(self, ctx: Context, acc: dict, max_results: int = 20) -> dict:
         email_addr = acc.get("email", "")
+        from .helpers import _refresh_token_if_needed
+        acc = await _refresh_token_if_needed(ctx, acc)
         resp = await _api_get(ctx, "messages", acc, params={"labelIds": "INBOX", "maxResults": max_results})
         resp.raise_for_status()
         refs = resp.json().get("messages", [])
-        messages = []
-        for ref in refs:
-            meta = await _api_get(ctx, f"messages/{ref['id']}", acc, params={
-                "format": "metadata", "metadataHeaders": ["From", "Subject", "Date"],
-            })
+        sem = asyncio.Semaphore(_META_CONCURRENCY)
+
+        async def _fetch_one(ref: dict):
+            async with sem:
+                meta = await _api_get(ctx, f"messages/{ref['id']}", acc, params={
+                    "format": "metadata", "metadataHeaders": ["From", "Subject", "Date"],
+                })
             if meta.status_code != 200:
-                continue
+                return None
             data    = meta.json()
             headers = data.get("payload", {}).get("headers", [])
-            messages.append({
+            return {
                 "id":        ref["id"],
                 "thread_id": data.get("threadId", ""),
                 "subject":   _header(headers, "Subject") or "(no subject)",
                 "from":      _short_sender(_header(headers, "From") or "unknown"),
                 "date":      _header(headers, "Date") or "",
                 "unread":    "UNREAD" in data.get("labelIds", []),
-            })
+            }
+
+        fetched = await asyncio.gather(*[_fetch_one(ref) for ref in refs])
+        messages = [m for m in fetched if m is not None]
         unread = sum(1 for m in messages if m["unread"])
         return self.ok(email=email_addr, messages=messages, unread_count=unread, source="api")
 
@@ -70,6 +77,8 @@ class GoogleReadMixin:
         self, ctx: Context, acc: dict, folder: str, limit: int,
         cursor_data: dict | None,
     ) -> tuple[list[dict], dict | None, bool]:
+        from .helpers import _refresh_token_if_needed
+        acc = await _refresh_token_if_needed(ctx, acc)
         params: dict = {"maxResults": min(limit, 100)}
         if cursor_data and cursor_data.get("token"):
             params["pageToken"] = cursor_data["token"]
@@ -90,10 +99,13 @@ class GoogleReadMixin:
         refs           = body.get("messages", [])
         next_page_token = body.get("nextPageToken")
 
+        sem = asyncio.Semaphore(_META_CONCURRENCY)
+
         async def _fetch_meta(ref_id: str):
-            r = await _api_get(ctx, f"messages/{ref_id}", acc, params={
-                "format": "metadata", "metadataHeaders": ["From", "Subject", "Date"],
-            })
+            async with sem:
+                r = await _api_get(ctx, f"messages/{ref_id}", acc, params={
+                    "format": "metadata", "metadataHeaders": ["From", "Subject", "Date"],
+                })
             return r if r.status_code == 200 else None
 
         results  = await asyncio.gather(*[_fetch_meta(ref["id"]) for ref in refs])
@@ -183,11 +195,13 @@ class GoogleReadMixin:
         date    = _header(headers, "Date")    or ""
         mid_h   = _header(headers, "Message-ID") or ""
         body, body_type = _decode_body_with_type(msg.get("payload", {}))
-        try:
-            await _api_post(ctx, f"messages/{message_id}/modify", acc, json={"removeLabelIds": ["UNREAD"]})
-            await _update_read_in_cache(ctx, email_addr, message_id, is_read=True)
-        except Exception:
-            pass
+        label_ids = msg.get("labelIds") or []
+        if "UNREAD" in label_ids:
+            try:
+                await _api_post(ctx, f"messages/{message_id}/modify", acc, json={"removeLabelIds": ["UNREAD"]})
+                await _update_read_in_cache(ctx, email_addr, message_id, is_read=True)
+            except Exception:
+                pass
         await _save_last_read(ctx, message_id, subject, sender, mid_h, msg.get("threadId", ""), account=email_addr)
 
         def _walk_attachments(payload):
@@ -358,25 +372,30 @@ class GoogleReadMixin:
             return self.err(f"Folder error: {e}")
         if not refs:
             return self.ok(folder=folder_name, email=email_addr, messages=[], total=0)
-        messages = []
-        for ref in refs:
-            try:
-                meta = await _api_get(ctx, f"messages/{ref['id']}", acc, params={
-                    "format": "metadata", "metadataHeaders": ["From", "To", "Subject", "Date"],
-                })
-                if meta.status_code != 200:
-                    continue
-                data    = meta.json()
-                headers = data.get("payload", {}).get("headers", [])
-                messages.append({
-                    "id":      ref["id"],
-                    "subject": _header(headers, "Subject") or "(no subject)",
-                    "from":    _short_sender(_header(headers, "From") or _header(headers, "To") or "unknown"),
-                    "date":    _header(headers, "Date") or "",
-                    "unread":  "UNREAD" in data.get("labelIds", []),
-                })
-            except Exception:
-                continue
+        sem = asyncio.Semaphore(_META_CONCURRENCY)
+
+        async def _fetch_folder_meta(ref: dict):
+            async with sem:
+                try:
+                    meta = await _api_get(ctx, f"messages/{ref['id']}", acc, params={
+                        "format": "metadata", "metadataHeaders": ["From", "To", "Subject", "Date"],
+                    })
+                    if meta.status_code != 200:
+                        return None
+                    data    = meta.json()
+                    headers = data.get("payload", {}).get("headers", [])
+                    return {
+                        "id":      ref["id"],
+                        "subject": _header(headers, "Subject") or "(no subject)",
+                        "from":    _short_sender(_header(headers, "From") or _header(headers, "To") or "unknown"),
+                        "date":    _header(headers, "Date") or "",
+                        "unread":  "UNREAD" in data.get("labelIds", []),
+                    }
+                except Exception:
+                    return None
+
+        fetched = await asyncio.gather(*[_fetch_folder_meta(ref) for ref in refs])
+        messages = [m for m in fetched if m is not None]
         return self.ok(folder=folder_name, email=email_addr, messages=messages, total=len(messages))
 
     async def get_thread(self, ctx: Context, acc: dict, thread_id: str) -> dict:

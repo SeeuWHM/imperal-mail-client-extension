@@ -158,21 +158,25 @@ class ImapMailProvider(ImapBulkMixin, BaseMailProvider):
         except Exception:
             return 0
 
-    async def read_email(self, ctx: Context, acc: dict, message_id: str) -> dict:
+    async def read_email(self, ctx: Context, acc: dict, message_id: str,
+                         folder: str = "") -> dict:
         email_addr = acc.get("email", "")
         acc  = await self._ensure_token(ctx, acc)
         args = await self._imap_args(ctx, acc)
         try:
             data = await asyncio.to_thread(
                 _sync_imap_read, email_addr, args["host"], args["port"], message_id,
-                password=args["password"], access_token=args["access_token"])
+                password=args["password"], access_token=args["access_token"],
+                folder_hint=folder)
         except MailAuthExpiredError:
             raise
         except Exception as e:
             return self.err(f"IMAP error: {e}")
         if not data: return self.err(f"Message {message_id} not found.")
         body = data.get("body", "")
-        if len(body) > 4000: data["body"] = body[:4000]; data["truncated"] = True
+        if len(body) > 120000:
+            data["body"] = body[:120000]
+            data["truncated"] = True
         await _save_last_read(ctx, message_id, data.get("subject", ""), data.get("from", ""),
                               data.get("message_id_header", ""), "", account=email_addr)
         await _update_read_in_cache(ctx, email_addr, message_id, is_read=True)
